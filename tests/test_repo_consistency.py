@@ -243,7 +243,7 @@ class TestOverlayAndDocs(unittest.TestCase):
     def test_readme_key_sections(self):
         readme = read("README.md")
         for needle in ["OpenWrt", "Home Assistant", "setup-wizard", "build-openwrt-image",
-                       "write-image", "192.168.5.1", "qemu-test", "WINDOWS.md", "build-image.ps1", "write-to-computer.ps1", "pc-router-erase-os", "pc-router-update --system"]:
+                       "write-image", "192.168.5.1", "qemu-test", "WINDOWS.md", "build-image.ps1", "write-to-computer.ps1", "install-replace-main-os.ps1", "pc-router-erase-os", "pc-router-update --system"]:
             self.assertIn(needle, readme, f"В README нет раздела/упоминания: {needle}")
 
 
@@ -342,18 +342,36 @@ exit 1
 
 class TestWindowsSupport(unittest.TestCase):
     def test_on_device_installer_dry_run(self):
+        # Установщик теперь подключает общую common.sh (загрузка с GitHub) —
+        # запускаем копию с переписанными абсолютными путями, как в симуляции обновления.
         import gzip as _gz
-        with tempfile.TemporaryDirectory() as td:
-            img = Path(td) / "x.img.gz"
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            sim_root = td / "rootfs"
+            sbin = sim_root / "usr/sbin"
+            lib = sim_root / "usr/libexec/pc-router"
+            sbin.mkdir(parents=True)
+            lib.mkdir(parents=True)
+            etc_pc = sim_root / "etc/pc-router"
+            etc_pc.mkdir(parents=True)
+            common_src = (ROOT / "openwrt/files/usr/libexec/pc-router/common.sh").read_text(encoding="utf-8")
+            (lib / "common.sh").write_text(
+                common_src.replace("/etc/pc-router", str(etc_pc)), encoding="utf-8")
+            (etc_pc / "config.env").write_text("# пустой конфиг для dry-run\n", encoding="utf-8")
+            inst_src = (ROOT / "openwrt/files/usr/sbin/pc-router-install-to-disk").read_text(encoding="utf-8")
+            inst = sbin / "pc-router-install-to-disk"
+            inst.write_text(inst_src.replace("/usr/libexec/pc-router/common.sh", str(lib / "common.sh")),
+                            encoding="utf-8")
+            inst.chmod(0o755)
+            img = td / "x.img.gz"
             with _gz.open(img, "wb") as f:
                 f.write(b"fake")
-            r = run(["sh", "openwrt/files/usr/sbin/pc-router-install-to-disk",
-                     "--image", str(img), "--device", "/dev/sdb", "--dry-run"])
+            r = run(["sh", str(inst), "--image", str(img), "--device", "/dev/sdb", "--dry-run"])
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertIn("dd of=/dev/sdb", r.stdout)
 
     def test_windows_scripts_and_docs(self):
-        for rel in ["windows/build-image.ps1", "windows/qemu-test.ps1", "windows/build-in-wsl.sh", "windows/write-to-computer.ps1", "docs/WINDOWS.md"]:
+        for rel in ["windows/build-image.ps1", "windows/qemu-test.ps1", "windows/build-in-wsl.sh", "windows/write-to-computer.ps1", "windows/install-replace-main-os.ps1", "docs/WINDOWS.md"]:
             self.assertTrue((ROOT / rel).exists(), f"нет {rel}")
         build_ps1 = read("windows/build-image.ps1")
         self.assertIn("wsl.exe", build_ps1)
@@ -373,6 +391,10 @@ class TestWindowsSupport(unittest.TestCase):
         self.assertIn("AllowSystemDisk", write_ps1)
         self.assertIn("Get-Disk", write_ps1)
         self.assertIn("DryRun", write_ps1)
+        replace_ps1 = read("windows/install-replace-main-os.ps1")
+        self.assertIn("write-to-computer.ps1", replace_ps1)
+        self.assertIn("pc-router-install-to-disk --from-github", replace_ps1)
+        self.assertIn("BusType", replace_ps1)
         installer = read("openwrt/files/usr/sbin/pc-router-install-to-disk")
         self.assertIn("ОТКАЗ", installer)
         self.assertIn("dd of=", installer)
@@ -393,7 +415,8 @@ class TestUpdateAndEraseSimulation(unittest.TestCase):
         etc = sim_root / "etc/pc-router"; etc.mkdir(parents=True)
         for src, dst_dir in [(ROOT / "openwrt/files/usr/libexec/pc-router/common.sh", lib),
                              (ROOT / "openwrt/files/usr/sbin/pc-router-update", sbin),
-                             (ROOT / "openwrt/files/usr/sbin/pc-router-erase-os", sbin)]:
+                             (ROOT / "openwrt/files/usr/sbin/pc-router-erase-os", sbin),
+                             (ROOT / "openwrt/files/usr/sbin/pc-router-install-to-disk", sbin)]:
             shutil.copy(src, dst_dir / src.name)
         for f in list(lib.glob("*.sh")) + list(sbin.iterdir()):
             txt = f.read_text(encoding="utf-8")
@@ -454,6 +477,54 @@ esac
             self.assertIn("sha256 совпадает", r.stdout)
             self.assertIn("[dry-run] sysupgrade НЕ выполняется", r.stdout)
             self.assertFalse((state / "sysupgrade.log").exists(), "в dry-run sysupgrade вызываться не должен")
+
+    def test_install_to_disk_from_github_dry_run(self):
+        # Тот же curl-стаб/фикстуры, что и у обновления: образ с GitHub качается и
+        # проверяется, в dry-run запись на /dev/sdz не выполняется (только план dd).
+        import hashlib
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            sim_root, sbin = self._prepare_sim(td)
+            fixtures = td / "fixtures"; fixtures.mkdir()
+            fake = b"PC-ROUTER-FAKE-IMAGE-COMBINED"
+            fake_efi = b"PC-ROUTER-FAKE-IMAGE-EFI"
+            (fixtures / "combined.img.gz").write_bytes(fake)
+            (fixtures / "combined-efi.img.gz").write_bytes(fake_efi)
+            def sha(b): return hashlib.sha256(b).hexdigest()
+            sums = (f"{sha(fake)}  pc-router-openwrt-24.10.2-x86-64-generic-combined.img.gz\n"
+                    f"{sha(fake_efi)}  pc-router-openwrt-24.10.2-x86-64-generic-combined-efi.img.gz\n")
+            (fixtures / "sha256sums.txt").write_text(sums, encoding="utf-8")
+            release = {"tag_name": "v2026.12.24", "assets": [
+                {"name": "pc-router-openwrt-24.10.2-x86-64-generic-combined.img.gz",
+                 "browser_download_url": "https://example.invalid/combined.img.gz", "size": len(fake)},
+                {"name": "pc-router-openwrt-24.10.2-x86-64-generic-combined-efi.img.gz",
+                 "browser_download_url": "https://example.invalid/combined-efi.img.gz", "size": len(fake_efi)},
+                {"name": "sha256sums.txt",
+                 "browser_download_url": "https://example.invalid/sha256sums.txt", "size": len(sums)},
+            ]}
+            (fixtures / "release.json").write_text(json.dumps(release), encoding="utf-8")
+            stub_bin = td / "bin"; stub_bin.mkdir()
+            (stub_bin / "curl").write_text("""#!/bin/sh
+out=""; url=""; prev=""
+for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; case "$a" in http*) url="$a";; esac; prev="$a"; done
+case "$url" in
+  *api.github.com*) cat "$SIM_FIXTURES/release.json" ;;
+  *sha256sums.txt*) cp "$SIM_FIXTURES/sha256sums.txt" "$out" ;;
+  *combined-efi*) cp "$SIM_FIXTURES/combined-efi.img.gz" "$out" ;;
+  *combined*) cp "$SIM_FIXTURES/combined.img.gz" "$out" ;;
+  *) echo "unexpected url: $url" >&2; exit 1 ;;
+esac
+""", encoding="utf-8")
+            (stub_bin / "logger").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            for f in stub_bin.iterdir():
+                f.chmod(0o755)
+            env = {"PATH": f"{stub_bin}:/usr/bin:/bin", "SIM_FIXTURES": str(fixtures)}
+            r = run(["sh", str(sbin / "pc-router-install-to-disk"),
+                     "--from-github", "--device", "/dev/sdz", "--dry-run"], env=env, timeout=90)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("Релиз: v2026.12.24", r.stdout)
+            self.assertIn("sha256 совпадает", r.stdout)
+            self.assertIn("dd of=/dev/sdz", r.stdout)
 
     def test_erase_os_dry_run(self):
         with tempfile.TemporaryDirectory() as td_s:

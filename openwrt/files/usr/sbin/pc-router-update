@@ -38,39 +38,6 @@ print_build_info() {
     echo "OpenWrt на устройстве: $(sed -n 's/^DISTRIB_DESCRIPTION=//p' /etc/openwrt_release 2>/dev/null | tr -d '"')"
 }
 
-http_get() {
-    # http_get URL OUTFILE
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -o "$2" "$1"
-    elif command -v wget >/dev/null 2>&1; then
-        wget -q -O "$2" "$1"
-    else
-        echo "Нужен curl или wget для скачивания обновлений" >&2
-        return 1
-    fi
-}
-
-http_get_stdout() {
-    if command -v curl >/dev/null 2>&1; then
-        curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: pc-router-update" "$1"
-    elif command -v wget >/dev/null 2>&1; then
-        wget -q -O - "$1"
-    else
-        echo "Нужен curl или wget" >&2
-        return 1
-    fi
-}
-
-verify_sha256() {
-    # verify_sha256 FILE SUMSFILE — 0 если строка для имени файла есть и совпала
-    local file="$1" sums="$2" base expected actual
-    base="$(basename "$file")"
-    expected="$(awk -v f="$base" '$2==f || $2=="*"f {print $1; exit}' "$sums" 2>/dev/null || true)"
-    [ -n "$expected" ] || return 2
-    actual="$(sha256sum "$file" 2>/dev/null | awk '{print $1}')"
-    [ "$actual" = "$expected" ]
-}
-
 free_kb_for() {
     df -k "$1" 2>/dev/null | awk 'NR==2{print $4}'
 }
@@ -93,7 +60,7 @@ do_check() {
         echo "  jq не установлен — проверить релиз автоматически не могу (поставьте: opkg install jq)"
         return 0
     fi
-    json="$(http_get_stdout "https://api.github.com/repos/$UPDATE_GITHUB_REPO/releases/latest" 2>/dev/null || true)"
+    json="$(pcr_http_get_stdout "https://api.github.com/repos/$UPDATE_GITHUB_REPO/releases/latest" 2>/dev/null || true)"
     if [ -z "$json" ]; then
         echo "  GitHub недоступен (нет интернета у роутера?) — пропустил проверку релиза"
         return 0
@@ -116,7 +83,7 @@ do_system_update_file() {
     dir="$(dirname "$file")"
     sums="$dir/sha256sums.txt"
     if [ -f "$sums" ]; then
-        if verify_sha256 "$file" "$sums"; then
+        if pcr_verify_sha256 "$file" "$sums"; then
             echo "sha256 файла совпадает с $sums"
         else
             echo "ОШИБКА: sha256 файла НЕ совпадает с $sums (или имени файла там нет). Скачивание повреждено — прервал." >&2
@@ -144,24 +111,7 @@ do_system_update_file() {
 }
 
 do_system_update_github() {
-    command -v jq >/dev/null 2>&1 || { echo "Нужен jq: opkg install jq" >&2; return 1; }
-    case "$UPDATE_GITHUB_REPO" in
-        */*) ;;
-        *) echo "Некорректный UPDATE_GITHUB_REPO: $UPDATE_GITHUB_REPO (нужен owner/repo)" >&2; return 1 ;;
-    esac
-
-    local api="https://api.github.com/repos/$UPDATE_GITHUB_REPO/releases/latest"
     echo "Запрашиваю последний релиз $UPDATE_GITHUB_REPO ..."
-    local json
-    json="$(http_get_stdout "$api" 2>/dev/null || true)"
-    [ -n "$json" ] || { echo "GitHub недоступен. Проверьте интернет у роутера (pc-router-status) и повторите." >&2; return 1; }
-
-    local tag
-    tag="$(printf '%s' "$json" | jq -r '.tag_name // empty')"
-    [ -n "$tag" ] || { echo "GitHub не вернул tag_name (релиз ещё не опубликован?)" >&2; return 1; }
-    echo "Последний релиз: $tag"
-    print_build_info
-
     # Образ под тип загрузки этого устройства: UEFI -> combined-efi, иначе combined
     local asset_pattern
     if [ -d /sys/firmware/efi ]; then
@@ -169,21 +119,11 @@ do_system_update_github() {
     else
         asset_pattern="combined.img.gz"
     fi
-    local asset_url asset_name asset_size
-    asset_url="$(printf '%s' "$json" | jq -r --arg p "$asset_pattern" \
-        '.assets[] | select(.name | contains($p)) | .browser_download_url' | head -n1)"
-    asset_name="$(printf '%s' "$json" | jq -r --arg p "$asset_pattern" \
-        '.assets[] | select(.name | contains($p)) | .name' | head -n1)"
-    asset_size="$(printf '%s' "$json" | jq -r --arg p "$asset_pattern" \
-        '.assets[] | select(.name | contains($p)) | .size' | head -n1)"
-    if [ -z "$asset_url" ] || [ -z "$asset_name" ]; then
-        echo "В релизе $tag нет образа *$asset_pattern*. Доступные ассеты:" >&2
-        printf '%s' "$json" | jq -r '.assets[].name' >&2 2>/dev/null || true
-        return 1
-    fi
-    local sums_url
-    sums_url="$(printf '%s' "$json" | jq -r '.assets[] | select(.name=="sha256sums.txt") | .browser_download_url' | head -n1)"
-    [ -n "$sums_url" ] || { echo "В релизе нет sha256sums.txt — отказываюсь качать без проверки целостности." >&2; return 1; }
+    pcr_github_latest_asset "$UPDATE_GITHUB_REPO" "$asset_pattern" || return 1
+    local tag="$PCR_REL_TAG" asset_name="$PCR_ASSET_NAME" asset_url="$PCR_ASSET_URL"
+    local asset_size="$PCR_ASSET_SIZE" sums_url="$PCR_SUMS_URL"
+    echo "Последний релиз: $tag"
+    print_build_info
 
     # Куда качать: внешнее хранилище предпочтительнее /tmp (меньше RAM)
     local base_dir dl_dir
@@ -201,9 +141,9 @@ do_system_update_github() {
 
     local target="$dl_dir/$asset_name"
     echo "Скачиваю $asset_name ($asset_size байт) в $target ..."
-    http_get "$asset_url" "$target" || { echo "Скачивание не удалось" >&2; return 1; }
-    http_get "$sums_url" "$dl_dir/sha256sums.txt" || { echo "Не скачался sha256sums.txt" >&2; return 1; }
-    if verify_sha256 "$target" "$dl_dir/sha256sums.txt"; then
+    pcr_http_get "$asset_url" "$target" || { echo "Скачивание не удалось" >&2; return 1; }
+    pcr_http_get "$sums_url" "$dl_dir/sha256sums.txt" || { echo "Не скачался sha256sums.txt" >&2; return 1; }
+    if pcr_verify_sha256 "$target" "$dl_dir/sha256sums.txt"; then
         echo "sha256 совпадает с релизным sha256sums.txt"
     else
         echo "ОШИБКА: sha256 загруженного файла не совпадает! Не применяю." >&2

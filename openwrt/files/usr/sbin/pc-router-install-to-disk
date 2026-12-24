@@ -1,45 +1,99 @@
 #!/bin/sh
-# PC-router: постоянная установка с загруженной USB-флешки на внутренний диск.
-# Запускается внутри OpenWrt, загруженного с USB (или любого носителя), когда
-# целевой компьютер, например, имеет ОДИН диск: образ пишется на его внутренний
-# диск, после перезагрузки ПК грузится уже с внутреннего диска без флешки.
+# PC-router: постоянная установка С ЗАМЕНЕНИЕМ основной ОС на внутренний диск.
+# Запускается внутри OpenWrt, загруженного с USB (или любого носителя): образ
+# пишется на внутренний диск целиком, после перезагрузки компьютер грузится
+# в OpenWrt уже с этого диска — Windows на нём больше нет.
 #
-#   pc-router-install-to-disk --image /mnt/usbdata/pc-router-....img.gz --device /dev/sdb
-#   pc-router-install-to-disk --image <файл> --device <диск> --dry-run
+# Источник образа — один из:
+#   --from-github   скачать последний релиз с GitHub (UPDATE_GITHUB_REPO, по умолчанию
+#                   Elmortal/PC-router), проверить sha256. Нужен интернет у роутера
+#                   (WiFi-аплинк или кабель), как при обычном обновлении.
+#   --image FILE    уже скачанный .img.gz (например, лежит на FAT-флешке /mnt/data)
+#
+#   pc-router-install-to-disk --from-github --device /dev/sdb
+#   pc-router-install-to-disk --image /mnt/data/pc-router-....img.gz --device /dev/sdb
+#   ... --dry-run   только план (при --from-github образ скачивается и проверяется, запись — нет)
 #
 # Защиты: нельзя писать на диск, с которого сейчас загружена система (USB),
 # нельзя писать на смонтированный диск; требуется ручное подтверждение устройства.
 set -u
+. /usr/libexec/pc-router/common.sh
+pcr_load_env
+UPDATE_GITHUB_REPO="${UPDATE_GITHUB_REPO:-Elmortal/PC-router}"
 
 IMAGE=""
 DEVICE=""
+FROM_GITHUB=0
 DRY_RUN=0
 ASSUME_YES=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --image) IMAGE="${2:-}"; shift 2 ;;
+        --from-github) FROM_GITHUB=1; shift ;;
         --device) DEVICE="${2:-}"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
         --yes) ASSUME_YES=1; shift ;;
-        -h|--help) echo "Использование: pc-router-install-to-disk --image <образ.img.gz> --device /dev/sdX [--yes] [--dry-run]"; exit 0 ;;
+        -h|--help)
+            echo "Использование: pc-router-install-to-disk (--from-github | --image <образ.img.gz>) --device /dev/sdX [--yes] [--dry-run]"
+            exit 0 ;;
         *) echo "Неизвестный аргумент: $1" >&2; exit 2 ;;
     esac
 done
 
-[ -n "$IMAGE" ] || { echo "Укажите --image <образ.img.gz>" >&2; exit 2; }
 [ -n "$DEVICE" ] || { echo "Укажите --device /dev/sdX (внутренний диск целиком)" >&2; exit 2; }
+case "$DEVICE" in
+    /dev/*) ;;
+    *) echo "--device должен быть /dev/устройство: $DEVICE" >&2; exit 2 ;;
+esac
+if [ "$FROM_GITHUB" = "1" ] && [ -n "$IMAGE" ]; then
+    echo "--from-github и --image нельзя вместе: выберите один источник образа" >&2
+    exit 2
+fi
+if [ "$FROM_GITHUB" != "1" ] && [ -z "$IMAGE" ]; then
+    echo "Укажите источник образа: --from-github или --image <файл>" >&2
+    exit 2
+fi
+
+# --- Скачивание с GitHub (если выбрано) ---
+if [ "$FROM_GITHUB" = "1" ]; then
+    asset_pattern="combined.img.gz"
+    [ -d /sys/firmware/efi ] && asset_pattern="combined-efi.img.gz"
+    echo "Запрашиваю последний релиз $UPDATE_GITHUB_REPO (образ *$asset_pattern*)..."
+    pcr_github_latest_asset "$UPDATE_GITHUB_REPO" "$asset_pattern" || exit 1
+    echo "Релиз: $PCR_REL_TAG  образ: $PCR_ASSET_NAME"
+    if pcr_storage_mounted; then
+        dl_dir="$(pcr_storage_base)/updates"
+    else
+        dl_dir="/tmp/pc-router-install"
+    fi
+    mkdir -p "$dl_dir" 2>/dev/null || dl_dir="/tmp/pc-router-install"
+    mkdir -p "$dl_dir"
+    need_kb=$(( ${PCR_ASSET_SIZE:-0} / 1024 * 12 / 10 + 10240 ))
+    free_kb="$(df -k "$dl_dir" 2>/dev/null | awk 'NR==2{print $4}')"
+    if [ "${free_kb:-0}" -gt 0 ] && [ "$need_kb" -gt "$free_kb" ]; then
+        echo "ОШИБКА: недостаточно места в $dl_dir (надо ~$((need_kb/1024)) МБ, свободно ~$((free_kb/1024)) МБ)" >&2
+        exit 1
+    fi
+    IMAGE="$dl_dir/$PCR_ASSET_NAME"
+    echo "Скачиваю $PCR_ASSET_NAME в $IMAGE ..."
+    pcr_http_get "$PCR_ASSET_URL" "$IMAGE" || { echo "Скачивание образа не удалось" >&2; exit 1; }
+    pcr_http_get "$PCR_SUMS_URL" "$dl_dir/sha256sums.txt" || { echo "Не скачался sha256sums.txt" >&2; exit 1; }
+    if pcr_verify_sha256 "$IMAGE" "$dl_dir/sha256sums.txt"; then
+        echo "sha256 совпадает с релизным."
+    else
+        echo "ОШИБКА: sha256 образа не совпадает! Запись прервана." >&2
+        exit 1
+    fi
+fi
+
 [ -f "$IMAGE" ] || { echo "Образ не найден: $IMAGE" >&2; exit 1; }
 case "$IMAGE" in
     *.img.gz|*.img.xz|*.img) ;;
     *) echo "Ожидается .img/.img.gz/.img.xz: $IMAGE" >&2; exit 2 ;;
 esac
-case "$DEVICE" in
-    /dev/*) ;;
-    *) echo "--device должен быть /dev/устройство: $DEVICE" >&2; exit 2 ;;
-esac
 
-echo "=== PC-router: запись образа на внутренний диск ==="
+echo "=== PC-router: полная замена ОС на диске $DEVICE ==="
 echo "Образ: $IMAGE"
 echo "Целевой диск (будет полностью перезаписан!): $DEVICE"
 if [ -b "$DEVICE" ]; then
@@ -71,7 +125,7 @@ if [ -n "$root_base" ] && [ -e "/sys/class/block/$root_base" ]; then
 fi
 dev_base="$(basename "$DEVICE")"
 if [ -n "$root_disk" ] && [ "$dev_base" = "$root_disk" ]; then
-    echo "ОТКАЗ: $DEVICE — диск текущей загруженной системы (корень: $root_src). Писать образ сюда нельзя: вы потеряете среду, из которой идёт запись, и сам образ может лежать на этом же носителе." >&2
+    echo "ОТКАЗ: $DEVICE — диск текущей загруженной системы (корень: $root_src). Писать образ сюда нельзя: вы потеряете среду, из которой идёт запись." >&2
     exit 1
 fi
 case "$root_src" in
@@ -95,7 +149,7 @@ case "$IMAGE" in
         dev_bytes="$(cat "/sys/class/block/$dev_base/size" 2>/dev/null || echo 0)"
         dev_bytes=$((dev_bytes * 512))
         if [ "$img_bytes" -gt 0 ] && [ "$dev_bytes" -gt 0 ] && [ "$img_bytes" -gt "$dev_bytes" ]; then
-            echo "ОТКАЗ: образ ($img_bytes байт) больше целевого диска ($dev_bytes байт)" >&2
+            echo "ОШИБКА: образ ($img_bytes байт) больше целевого диска ($dev_bytes байт)" >&2
             exit 1
         fi
         ;;
@@ -104,7 +158,7 @@ esac
 # --- Подтверждение ---
 if [ "$ASSUME_YES" != "1" ]; then
     echo
-    echo "ВНИМАНИЕ: все данные на $DEVICE будут УНИЧТОЖЕНЫ (включая Windows, если она там стояла)."
+    echo "ВНИМАНИЕ: все данные на $DEVICE будут УНИЧТОЖЕНЫ (включая Windows, если она там стояла). После этого компьютер будет загружать только PC-router/OpenWrt."
     printf 'Введите точно "%s" для подтверждения: ' "$DEVICE"
     read -r confirm || confirm=""
     if [ "$confirm" != "$DEVICE" ]; then
@@ -127,5 +181,5 @@ if [ "$rc" != "0" ]; then
 fi
 echo
 echo "Готово. Теперь выключите ПК, выньте все USB-носители и включите снова:"
-echo "система должна загрузиться уже с внутреннего диска $DEVICE."
+echo "система должна загрузиться уже с внутреннего диска $DEVICE — это и будет её основной ОС."
 echo "Если BIOS/UEFI упорно грузит USB — поправьте порядок загрузки (Boot Order) в BIOS."
