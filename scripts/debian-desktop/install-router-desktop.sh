@@ -15,7 +15,8 @@
 #     scripts/install-debian-services.sh;
 #   * WireGuard (pc-router-vpn, файловый бэкенд) и панель
 #     (scripts/debian-desktop/pc-router-panel.py, порт 80);
-#   * frpc-релей к вашему VPS — если задан FRP_SERVER_ADDR (KeenDNS-аналог).
+#   * релей по выбору: frp на вашем VPS (FRP_SERVER_ADDR), Cloudflare Tunnel
+#     (токен или локальный) или Tailscale бесплатно без карты (TAILSCALE_AUTHKEY).
 #
 # Запуск на целевом ПК (Debian 12 или новее, Ubuntu 24.04+):
 #   sudo AP_SSID=PC-Router AP_PASSWORD=... UPLINK_SSID=MainRouter UPLINK_PASSWORD=... \
@@ -57,6 +58,8 @@ CLOUDFLARED_VERSION="${CLOUDFLARED_VERSION:-2024.12.2}"
 CLOUDFLARE_CREDENTIALS_JSON="${CLOUDFLARE_CREDENTIALS_JSON:-}"
 CLOUDFLARE_HOME_DOMAIN="${CLOUDFLARE_HOME_DOMAIN:-}"
 CLOUDFLARE_PANEL_DOMAIN="${CLOUDFLARE_PANEL_DOMAIN:-}"
+TAILSCALE_AUTHKEY="${TAILSCALE_AUTHKEY:-}"
+TAILSCALE_HOSTNAME="${TAILSCALE_HOSTNAME:-pc-router}"
 PANEL_DIR="/opt/pc-router"
 LAN_PREFIX="$(printf '%s' "$LAN_IP" | cut -d. -f1-3)"
 
@@ -319,6 +322,9 @@ EOF
 elif [ -n "$CLOUDFLARE_CREDENTIALS_JSON" ]; then
     echo "  Cloudflare (local): https://$CLOUDFLARE_HOME_DOMAIN -> HA · https://$CLOUDFLARE_PANEL_DOMAIN -> панель (DNS-маршруты создаются `cloudflared tunnel route dns` на вашем ПК)"
 fi
+if [ -n "$TAILSCALE_AUTHKEY" ]; then
+    echo "  Tailscale:   имя $TAILSCALE_HOSTNAME.<tailnet>.ts.net (MagicDNS) с приложения Tailscale; маршруты LAN одобрите в админке"
+fi
 if [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then
     log "[8/9] Cloudflare Tunnel (KeenDNS-аналог без VPS): маршруты home.* -> :8123 задаются в Zero Trust"
     if ! run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"; then
@@ -387,8 +393,19 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
     run systemctl enable pc-router-cloudflared
+elif [ -n "$TAILSCALE_AUTHKEY" ]; then
+    log "[8/9] Tailscale (полностью бесплатно, без карты): MagicDNS-имя $TAILSCALE_HOSTNAME"
+    run sh -c 'curl -fsSL https://tailscale.com/install.sh | sh'
+    run systemctl enable --now tailscaled
+    run mkdir -p /etc/tailscale
+    write_file /etc/tailscale/authkey <<EOF
+$TAILSCALE_AUTHKEY
+EOF
+    run chmod 600 /etc/tailscale/authkey
+    run tailscale up --hostname="$TAILSCALE_HOSTNAME" --accept-dns=false --accept-routes=false --ssh=false --advertise-routes="$LAN_PREFIX.0/24" --authkey="$TAILSCALE_AUTHKEY"
+    echo "Маршруты $LAN_PREFIX.0/24 одобрите в админке Tailscale: Machines -> $TAILSCALE_HOSTNAME -> Edit route approval"
 else
-    log "[8/9] Релей не задан (ни FRP_SERVER_ADDR, ни Cloudflare) — пропуск"
+    log "[8/9] Релей не задан (ни FRP_SERVER_ADDR, ни Cloudflare, ни Tailscale) — пропуск"
 fi
 
 # ── 9. Панель + киоск KDE ────────────────────────────────────────────────────

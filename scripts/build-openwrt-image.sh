@@ -137,6 +137,7 @@ OPTIONAL_PACKAGES+=(ddns-scripts ddns-scripts-duckdns luci-app-ddns)
 [ "${ENABLE_TRAFFIC_STATS:-0}" = "1" ] && OPTIONAL_PACKAGES+=(nlbwmon luci-app-nlbwmon)
 [ "${ENABLE_UPNP:-0}" = "1" ] && OPTIONAL_PACKAGES+=(miniupnpd luci-app-upnp)
 [ "${ENABLE_RELAY:-0}" = "1" ] && OPTIONAL_PACKAGES+=(frpc)
+[ "${ENABLE_TAILSCALE:-0}" = "1" ] && OPTIONAL_PACKAGES+=(tailscale)
 [ "${ENABLE_ZIGBEE2MQTT:-0}" = "1" ] && OPTIONAL_PACKAGES+=(
     kmod-usb-serial kmod-usb-serial-cp210x kmod-usb-serial-ch341 kmod-usb-acm kmod-usb-serial-ftdi kmod-usb-serial-pl2303
 )

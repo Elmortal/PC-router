@@ -501,3 +501,55 @@ class TestCloudflareLocalTunnel(unittest.TestCase):
         cfg = self.local_cfg(CLOUDFLARE_HOME_DOMAIN="not a domain")
         errs = [e for e in gen.validate(cfg) if "CLOUDFLARE_HOME_DOMAIN" in e]
         self.assertTrue(errs)
+
+
+class TestTailscale(unittest.TestCase):
+    def test_tailscale_default_off(self):
+        cfg = base_cfg()
+        self.assertEqual(gen.validate(cfg), [])
+        s = gen.summary_dict(cfg)
+        self.assertFalse(s["remote_access"]["tailscale"]["enabled"])
+        self.assertFalse(s["services"]["tailscale"])
+
+    def test_tailscale_routed_outputs(self):
+        cfg = base_cfg(ENABLE_TAILSCALE="1",
+                       TAILSCALE_AUTHKEY="tskey-auth-k1234567890abcdef")
+        self.assertEqual(gen.validate(cfg), [])
+        s = gen.summary_dict(cfg)
+        ts = s["remote_access"]["tailscale"]
+        self.assertTrue(ts["enabled"])
+        self.assertEqual(ts["hostname"], "pc-router")
+        self.assertEqual(ts["advertise_routes"], "192.168.5.0/24")
+        self.assertNotIn("tskey-auth", str(s))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            files = gen.write_outputs(cfg, out)
+            ak = out / "etc/tailscale/authkey"
+            self.assertIn("tailscale_authkey", files)
+            self.assertTrue(ak.is_file())
+            self.assertEqual(oct(ak.stat().st_mode & 0o777), "0o600")
+            self.assertIn("tailscale_routes", files)
+            self.assertEqual((out / "etc/tailscale/advertise-routes").read_text().strip(),
+                             "192.168.5.0/24")
+        self.assertNotIn("TAILSCALE_AUTHKEY", gen.gen_pc_router_env(cfg))
+
+    def test_tailscale_bridged_no_routes(self):
+        cfg = base_cfg(PC_ROUTER_MODE="bridged", LAN_IP="192.168.0.2",
+                       LAN_GATEWAY="192.168.0.1",
+                       ENABLE_TAILSCALE="1")
+        self.assertEqual(gen.validate(cfg), [])
+        self.assertEqual(gen.tailscale_routes(cfg), "")
+
+    def test_tailscale_bad_authkey_and_routes(self):
+        cfg = base_cfg(ENABLE_TAILSCALE="1", TAILSCALE_AUTHKEY="not-a-key")
+        self.assertTrue(any("TAILSCALE_AUTHKEY" in e for e in gen.validate(cfg)))
+        cfg2 = base_cfg(ENABLE_TAILSCALE="1", TAILSCALE_ADVERTISE_ROUTES="banana")
+        self.assertTrue(any("ADVERTISE_ROUTES" in e for e in gen.validate(cfg2)))
+        cfg3 = base_cfg(ENABLE_TAILSCALE="1", TAILSCALE_ADVERTISE_ROUTES="none")
+        self.assertEqual(gen.validate(cfg3), [])
+        self.assertEqual(gen.tailscale_routes(cfg3), "")
+
+    def test_tailscale_no_authkey_warns(self):
+        cfg = base_cfg(ENABLE_TAILSCALE="1")
+        self.assertEqual(gen.validate(cfg), [])
+        self.assertTrue(any("authkey" in w for w in gen.build_warnings(cfg)))

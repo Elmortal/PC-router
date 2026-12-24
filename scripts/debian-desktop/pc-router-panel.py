@@ -191,6 +191,7 @@ def build_status():
             "relay": {"enabled": False, "server": "", "ha_remote_port": "", "panel_remote_port": ""},
             "cloudflare_tunnel": Path(os.environ.get("PCR_CF_TOKEN_FILE", "/etc/cloudflared/token")).is_file()
             or Path(os.environ.get("PCR_CF_CONFIG_FILE", "/etc/cloudflared/config.yml")).is_file(),
+            "tailscale": Path("/etc/tailscale/tailscaled.state").exists() or Path("/var/run/tailscale/tailscaled.sock").exists(),
         },
         "build": {"openwrt": "debian", "git_commit": "", "date": "", "tag": "debian-desktop"},
     }
