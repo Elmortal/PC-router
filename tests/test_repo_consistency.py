@@ -64,7 +64,8 @@ class TestShellSyntax(unittest.TestCase):
                     "openwrt/files/etc/init.d/pc-router-tune",
                     "windows/build-in-wsl.sh",
                     "openwrt/files/usr/sbin/pc-router-erase-os",
-                    "openwrt/files/usr/sbin/pc-router-update"]:
+                    "openwrt/files/usr/sbin/pc-router-update",
+                    "openwrt/files/usr/sbin/pc-router-vpn"]:
             mode = os.stat(ROOT / rel).st_mode
             self.assertTrue(mode & stat.S_IXUSR, f"{rel} не исполняемый")
 
@@ -232,6 +233,13 @@ class TestOverlayAndDocs(unittest.TestCase):
         self.assertIn("8123", html)
         self.assertIn("8082", html)
         self.assertIn("pc-router-status.cgi", html)
+        # Панель в стиле Keenetic: живой график скорости + JSON-опрос + VPN-блок
+        self.assertIn('id="spark"', html)
+        self.assertIn("pc-router-status.cgi?--json", html)
+        self.assertIn("WireGuard", html)
+        cgi = read("openwrt/files/usr/lib/cgi-bin/pc-router-status.cgi")
+        self.assertIn("QUERY_STRING", cgi)
+        self.assertIn("--json", cgi)
 
     def test_gitignore_protects_secrets(self):
         gi = read(".gitignore")
@@ -243,7 +251,8 @@ class TestOverlayAndDocs(unittest.TestCase):
     def test_readme_key_sections(self):
         readme = read("README.md")
         for needle in ["OpenWrt", "Home Assistant", "setup-wizard", "build-openwrt-image",
-                       "write-image", "192.168.5.1", "qemu-test", "WINDOWS.md", "build-image.ps1", "write-to-computer.ps1", "install-replace-main-os.ps1", "pc-router-erase-os", "pc-router-update --system"]:
+                       "write-image", "192.168.5.1", "qemu-test", "WINDOWS.md", "build-image.ps1", "write-to-computer.ps1", "install-replace-main-os.ps1", "pc-router-erase-os", "pc-router-update --system",
+                       "REMOTE_ACCESS.md", "pc-router-vpn", "WireGuard"]:
             self.assertIn(needle, readme, f"В README нет раздела/упоминания: {needle}")
 
 
@@ -416,7 +425,9 @@ class TestUpdateAndEraseSimulation(unittest.TestCase):
         for src, dst_dir in [(ROOT / "openwrt/files/usr/libexec/pc-router/common.sh", lib),
                              (ROOT / "openwrt/files/usr/sbin/pc-router-update", sbin),
                              (ROOT / "openwrt/files/usr/sbin/pc-router-erase-os", sbin),
-                             (ROOT / "openwrt/files/usr/sbin/pc-router-install-to-disk", sbin)]:
+                             (ROOT / "openwrt/files/usr/sbin/pc-router-install-to-disk", sbin),
+                             (ROOT / "openwrt/files/usr/sbin/pc-router-vpn", sbin),
+                             (ROOT / "openwrt/files/usr/sbin/pc-router-status", sbin)]:
             shutil.copy(src, dst_dir / src.name)
         for f in list(lib.glob("*.sh")) + list(sbin.iterdir()):
             txt = f.read_text(encoding="utf-8")
@@ -525,6 +536,78 @@ esac
             self.assertIn("Релиз: v2026.12.24", r.stdout)
             self.assertIn("sha256 совпадает", r.stdout)
             self.assertIn("dd of=/dev/sdz", r.stdout)
+
+    def test_vpn_tool_and_status_json_simulation(self):
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            sim_root, sbin = self._prepare_sim(td)
+            etc = sim_root / "etc/pc-router"
+            env_file = etc / "pc-router.env"
+            env_file.write_text(env_file.read_text(encoding="utf-8") + (
+                "ENABLE_VPN='1'\nVPN_PORT='51820'\nVPN_SUBNET='10.66.0.0/24'\n"
+                "ENABLE_DDNS='1'\nDDNS_PROVIDER='duckdns'\nDDNS_DOMAIN='mynetwork'\n"
+                "LAN_NETMASK='255.255.255.0'\nUPLINK_SUBNET='192.168.0.0/24'\n"
+                "AP_SSID='PC-Router'\nUPLINK_SSID='MainRouter'\nENABLE_TORRENT='1'\nENABLE_TRAFFIC_STATS='1'\n"
+            ), encoding="utf-8")
+            (etc / "build-info.env").write_text(
+                "BUILD_OPENWRT_VERSION=24.10.6\nBUILD_GIT_COMMIT=abc1234\nBUILD_DATE=2026-12-24T10:00:00Z\nBUILD_TAG=v1.0.0-2026.12.24\n",
+                encoding="utf-8")
+            stub_bin = td / "bin"; stub_bin.mkdir()
+            uci_show = td / "uci-show.txt"
+            uci_show.write_text(
+                "network.wg0=interface\nnetwork.wg0.proto='wireguard'\n"
+                "network.cfgLX999=wireguard_wg0\nnetwork.cfgLX999.description='oldphone'\n"
+                "network.cfgLX999.public_key='OLDPUBKEY='\nnetwork.cfgLX999.allowed_ips='10.66.0.2/32'\n",
+                encoding="utf-8")
+            (stub_bin / "uci").write_text("""#!/bin/sh
+[ "$1" = "-q" ] && shift
+case "$1" in
+  get) case "$2" in network.wg0.addresses) echo "10.66.0.1/24" ;; *) echo "" ;; esac ;;
+  show) cat "$SIM_UCI_SHOW" ;;
+  add) echo "cfgLX123" ;;
+  *) : ;;
+esac
+exit 0
+""", encoding="utf-8")
+            (stub_bin / "wg").write_text("""#!/bin/sh
+case "$1" in
+  genkey) n=$(cat "$SIM_WG_N" 2>/dev/null || echo 0); n=$((n+1)); echo "$n" > "$SIM_WG_N"; echo "FAKEPRIVKEY$n=AAAAAAAA" ;;
+  pubkey) read -r _k; echo "FAKEPUBKEY=" ;;
+  *) : ;;
+esac
+exit 0
+""", encoding="utf-8")
+            for f in stub_bin.iterdir():
+                f.chmod(0o755)
+            env = {"PATH": f"{stub_bin}:/usr/bin:/bin",
+                   "SIM_UCI_SHOW": str(uci_show), "SIM_WG_N": str(td / "wg-n"),
+                   "PCR_WG_CLIENTS_DIR": str(td / "clients"),
+                   "PCR_WG_SERVER_PUB_FILE": str(td / "wg-server.pub"),
+                   "PCR_WG_NO_IP_LOOKUP": "1"}
+            r = run(["sh", str(sbin / "pc-router-vpn"), "add-client", "phone", "--dry-run"], env=env, timeout=90)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            conf = td / "clients/phone.conf"
+            self.assertTrue(conf.exists(), r.stdout)
+            ctext = conf.read_text(encoding="utf-8")
+            self.assertIn("Endpoint = mynetwork.duckdns.org:51820", ctext)
+            self.assertIn("Address = 10.66.0.3/32", ctext)  # .2 уже занят фикстурой
+            self.assertIn("192.168.5.0/24", ctext)          # LAN в split AllowedIPs
+            self.assertIn("10.66.0.0/24", ctext)
+            self.assertIn("[dry-run]", r.stdout)
+            # JSON-статус для графической панели
+            r2 = run(["sh", str(sbin / "pc-router-status"), "--json"], env=env, timeout=90)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            data = json.loads(r2.stdout)
+            self.assertEqual(data["services"]["vpn"]["peers"], 1)
+            self.assertTrue(data["services"]["vpn"]["enabled"])
+            self.assertTrue(data["services"]["torrent"])
+            self.assertEqual(data["build"]["tag"], "v1.0.0-2026.12.24")
+            self.assertIn("clients", data)
+            self.assertIn("wan", data)
+        # Условные пакеты новых сервисов — в сборке образа
+        build_sh = read("scripts/build-openwrt-image.sh")
+        for needle in ("wireguard-tools", "ddns-scripts", "transmission-daemon", "nlbwmon", "BUILD_TAG"):
+            self.assertIn(needle, build_sh)
 
     def test_erase_os_dry_run(self):
         with tempfile.TemporaryDirectory() as td_s:

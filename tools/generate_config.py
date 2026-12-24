@@ -67,6 +67,29 @@ DEFAULTS = {
     "DISABLE_WIFI_POWERSAVE": "1",
     "HA_CPU_LIMIT": "",
     "UPDATE_GITHUB_REPO": "Elmortal/PC-router",
+    # --- Удалённый доступ и сервисы в стиле Keenetic ---
+    # WireGuard VPN-сервер включён по умолчанию; ключи генерируются на устройстве
+    # при первом запуске (pc-router-vpn init), в образ ключи НЕ вшиваются.
+    "ENABLE_VPN": "1",
+    "VPN_PORT": "51820",
+    "VPN_SUBNET": "10.66.0.0/24",
+    # DDNS для стабильного адреса извне (DuckDNS или свой update_url). По умолчанию выкл:
+    # нужен домен/токен (DDNS_TOKEN — секрет). См. docs/REMOTE_ACCESS.md.
+    "ENABLE_DDNS": "0",
+    "DDNS_DOMAIN": "",
+    "DDNS_PROVIDER": "duckdns",
+    "DDNS_UPDATE_URL": "",
+    # Гостевая WiFi-сеть (изолирована: только интернет, без доступа к LAN). routed/wired.
+    "ENABLE_GUEST_WIFI": "0",
+    "GUEST_SSID": "PC-Router-Guest",
+    "GUEST_IP": "192.168.6.1",
+    "GUEST_NETMASK": "255.255.255.0",
+    # Торрент-клиент Transmission (как у Keenetic): качает в <storage>/torrents.
+    "ENABLE_TORRENT": "0",
+    # Статистика трафика по устройствам (nlbwmon) — страница в LuCI.
+    "ENABLE_TRAFFIC_STATS": "1",
+    # UPnP (miniupnpd) на LAN.
+    "ENABLE_UPNP": "0",
     # --- секреты ---
     "UPLINK_PASSWORD": "",
     "AP_PASSWORD": "",
@@ -75,6 +98,8 @@ DEFAULTS = {
     "SAMBA_PASSWORD": "",
     "FILEBROWSER_ADMIN_USER": "admin",
     "FILEBROWSER_ADMIN_PASSWORD": "",
+    "GUEST_PASSWORD": "",
+    "DDNS_TOKEN": "",
 }
 
 SECRET_KEYS = (
@@ -83,6 +108,8 @@ SECRET_KEYS = (
     "ROOT_PASSWORD",
     "SAMBA_PASSWORD",
     "FILEBROWSER_ADMIN_PASSWORD",
+    "GUEST_PASSWORD",
+    "DDNS_TOKEN",
 )
 
 HA_IMAGE = "ghcr.io/home-assistant/home-assistant:stable"
@@ -251,6 +278,59 @@ def validate(cfg: dict, *, require_upyplink_secret: bool = True) -> list:
     if not str(mount).startswith("/mnt/"):
         errors.append(f"STORAGE_MOUNT должен быть под /mnt/, получено {mount!r}")
 
+    # WireGuard VPN
+    vpn_net = None
+    if truthy(cfg.get("ENABLE_VPN", "0")):
+        try:
+            port = int(str(cfg.get("VPN_PORT", "51820")).strip())
+            if not (1 <= port <= 65535):
+                raise ValueError
+        except (TypeError, ValueError):
+            errors.append(f"VPN_PORT должен быть числом 1..65535, получено {cfg.get('VPN_PORT')!r}")
+        try:
+            vpn_net = ipaddress.ip_network(str(cfg.get("VPN_SUBNET", "")).strip(), strict=False)
+            if vpn_net.version != 4 or vpn_net.prefixlen > 30:
+                errors.append(f"VPN_SUBNET должна быть IPv4-подсетью не уже /30, получено {cfg.get('VPN_SUBNET')!r}")
+            elif net is not None and vpn_net.overlaps(net):
+                errors.append(f"VPN_SUBNET ({vpn_net}) пересекается с LAN ({net}) — туннельные адреса должны быть отдельной подсетью")
+        except ValueError as e:
+            errors.append(f"VPN_SUBNET некорректна: {e}")
+    # DDNS
+    if truthy(cfg.get("ENABLE_DDNS", "0")):
+        provider = str(cfg.get("DDNS_PROVIDER", "duckdns")).strip().lower()
+        domain = str(cfg.get("DDNS_DOMAIN", "")).strip()
+        if provider not in ("duckdns", "custom"):
+            errors.append(f"DDNS_PROVIDER должен быть duckdns или custom, получено {provider!r}")
+        if provider == "duckdns":
+            if not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", domain):
+                errors.append("DDNS_DOMAIN для DuckDNS: только поддомен (буквы/цифры/дефис, без .duckdns.org)")
+            if not cfg.get("DDNS_TOKEN"):
+                errors.append("DDNS_TOKEN пуст: токен DuckDNS нужен в config.secrets.env (см. docs/REMOTE_ACCESS.md)")
+        elif provider == "custom":
+            url = str(cfg.get("DDNS_UPDATE_URL", "")).strip()
+            if not domain:
+                errors.append("DDNS_DOMAIN пуст для провайдера custom")
+            if not url or "[DOMAIN]" not in url:
+                errors.append("DDNS_UPDATE_URL (custom) должен содержать плейсхолдер [DOMAIN] (поддерживаются также [IP]/[PASSWORD]/[USERNAME])")
+    # Гостевая WiFi
+    if truthy(cfg.get("ENABLE_GUEST_WIFI", "0")):
+        if mode == "bridged":
+            errors.append("ENABLE_GUEST_WIFI в режиме bridged не поддерживается: гостевая сеть не изолируется от LAN. Выберите режим routed или wired")
+        gpw = cfg.get("GUEST_PASSWORD", "") or ""
+        if gpw and not (8 <= len(gpw) <= 63):
+            errors.append(f"GUEST_PASSWORD должен быть 8..63 символов (WPA2) или пустым (открытая гостевая сеть), сейчас {len(gpw)}")
+        try:
+            gnet = ipaddress.ip_network(f"{cfg['GUEST_IP']}/{cfg['GUEST_NETMASK']}", strict=False)
+            gip = ipaddress.ip_address(str(cfg["GUEST_IP"]).strip())
+            if gip == gnet.network_address or gip == gnet.broadcast_address:
+                errors.append("GUEST_IP совпадает с адресом сети или broadcast гостевой подсети")
+            if net is not None and gnet.overlaps(net):
+                errors.append(f"Гостевая подсеть ({gnet}) пересекается с LAN ({net}) — выберите другой GUEST_IP")
+            if vpn_net is not None and gnet.overlaps(vpn_net):
+                errors.append(f"Гостевая подсеть ({gnet}) пересекается с VPN_SUBNET ({vpn_net})")
+        except (ValueError, KeyError) as e:
+            errors.append(f"Некорректные GUEST_IP/GUEST_NETMASK: {e}")
+
     if cfg.get("ENABLE_ZIGBEE2MQTT") == "1" and not truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
         errors.append("ENABLE_ZIGBEE2MQTT=1 требует ENABLE_HOMEASSISTANT=1")
     return errors
@@ -363,6 +443,19 @@ def gen_wireless(cfg: dict) -> str:
             + "\toption wmm '1'\n"
             + "\toption disabled '0'\n"
         )
+    if truthy(cfg.get("ENABLE_GUEST_WIFI", "0")):
+        # Гостевая точка на той же радиоточке AP, но в отдельной сети 'guest'
+        # с изоляцией клиентов (isolate) и без доступа к LAN (firewall gen_firewall).
+        parts.append(
+            "config wifi-iface 'guest'\n"
+            f"\toption device '{ap_radio}'\n"
+            "\toption mode 'ap'\n"
+            "\toption network 'guest'\n"
+            f"\toption ssid {uci_quote(cfg.get('GUEST_SSID', 'PC-Router-Guest'))}\n"
+            + wifi_encryption_lines(cfg.get('GUEST_PASSWORD', ''))
+            + "\toption isolate '1'\n"
+            + "\toption wmm '1'\n"
+        )
     # если AP и STA на разных радио — второму радио тоже нужен разумный band/channel (уже есть)
     return "\n".join(p.rstrip("\n") for p in parts) + "\n"
 
@@ -447,6 +540,24 @@ def gen_network(cfg: dict) -> str:
             "\toption proto 'dhcp'\n"
             "\toption metric '100'\n"
         )
+    if truthy(cfg.get("ENABLE_VPN", "0")):
+        # WireGuard: приватный ключ НЕ вшивается в образ — его создаёт
+        # pc-router-vpn init при первом запуске на устройстве (и снимает disabled).
+        vpn_prefix = ipaddress.ip_network(str(cfg.get("VPN_SUBNET", "10.66.0.0/24")).strip(), strict=False).prefixlen
+        ihes.append(
+            "config interface 'wg0'\n"
+            "\toption proto 'wireguard'\n"
+            "\toption disabled '1'\n"
+            f"\toption listen_port '{cfg.get('VPN_PORT', '51820')}'\n"
+            f"\tlist addresses '{vpn_server_ip(cfg)}/{vpn_prefix}'\n"
+        )
+    if truthy(cfg.get("ENABLE_GUEST_WIFI", "0")):
+        ihes.append(
+            "config interface 'guest'\n"
+            "\toption proto 'static'\n"
+            f"\toption ipaddr '{cfg.get('GUEST_IP', '192.168.6.1')}'\n"
+            f"\toption netmask '{cfg.get('GUEST_NETMASK', '255.255.255.0')}'\n"
+        )
     # IPv6 на WAN включаем только в wired-режиме; в остальных — интерфейс отключён,
     # чтобы dhcpv6 случайно не перехватил wwan/lan.
     if mode == "wired":
@@ -468,7 +579,7 @@ def gen_network(cfg: dict) -> str:
 def gen_dhcp(cfg: dict) -> str:
     mode = cfg["PC_ROUTER_MODE"]
     ignore = "1" if mode == "bridged" else "0"
-    return (
+    out = (
         "config dnsmasq\n"
         "\toption domainneeded '1'\n"
         "\toption boguspriv '1'\n"
@@ -499,6 +610,18 @@ def gen_dhcp(cfg: dict) -> str:
         "\toption interface 'wan'\n"
         "\toption ignore '1'\n"
     )
+    if truthy(cfg.get("ENABLE_GUEST_WIFI", "0")):
+        out += (
+            "\n"
+            "config dhcp 'guest'\n"
+            "\toption interface 'guest'\n"
+            "\toption ignore '0'\n"
+            "\toption start '100'\n"
+            "\toption limit '150'\n"
+            "\toption leasetime '12h'\n"
+            "\toption dhcpv4 'server'\n"
+        )
+    return out
 
 
 
@@ -521,6 +644,7 @@ def gen_firewall(cfg: dict) -> str:
         "\toption name 'lan'\n"
         "\tlist network 'lan'\n"
         + ("\tlist network 'lan_alias'\n" if mode == "bridged" and not cfg.get("LAN_GATEWAY") else "")
+        + ("\tlist network 'wg0'\n" if truthy(cfg.get("ENABLE_VPN", "0")) else "")
         + "\toption input 'ACCEPT'\n"
         "\toption output 'ACCEPT'\n"
         "\toption forward 'ACCEPT'\n",
@@ -586,6 +710,40 @@ def gen_firewall(cfg: dict) -> str:
         "\toption icmp_type 'echo-request'\n"
         "\toption target 'ACCEPT'\n"
     )
+    if truthy(cfg.get("ENABLE_GUEST_WIFI", "0")):
+        # Гостевая зона: только интернет (forward в wan), к LAN и сервисам роутера
+        # доступа нет (input REJECT, кроме DHCP/DNS ниже); клиенты изолированы (isolate).
+        parts.append(
+            "config zone\n"
+            "\toption name 'guest'\n"
+            "\tlist network 'guest'\n"
+            "\toption input 'REJECT'\n"
+            "\toption output 'ACCEPT'\n"
+            "\toption forward 'REJECT'\n"
+            + ("\toption masq '1'\n" if mode == "bridged" else "")
+        )
+        parts.append(
+            "config rule\n"
+            "\toption name 'Guest-DHCP'\n"
+            "\toption src 'guest'\n"
+            "\toption proto 'udp'\n"
+            "\toption dest_port '67'\n"
+            "\toption target 'ACCEPT'\n"
+        )
+        parts.append(
+            "config rule\n"
+            "\toption name 'Guest-DNS'\n"
+            "\toption src 'guest'\n"
+            "\toption proto 'tcpudp'\n"
+            "\toption dest_port '53'\n"
+            "\toption target 'ACCEPT'\n"
+        )
+        if mode != "bridged":
+            parts.append(
+                "config forwarding\n"
+                "\toption src 'guest'\n"
+                "\toption dest 'wan'\n"
+            )
     parts.append(
         "config include 'pc-router-extra'\n"
         "\toption type 'script'\n"
@@ -593,6 +751,18 @@ def gen_firewall(cfg: dict) -> str:
         "\toption reload '1'\n"
     )
     return "\n".join(p.rstrip("\n") for p in parts) + "\n"
+
+
+def _cidr_of(ip: str, netmask: str) -> str:
+    """'192.168.5.1' + '255.255.255.0' -> '192.168.5.0/24'."""
+    net = ipaddress.ip_network(f"{ip}/{netmask}", strict=False)
+    return f"{net.network_address}/{net.prefixlen}"
+
+
+def vpn_server_ip(cfg: dict) -> str:
+    """Первый адрес VPN-подсети — адрес сервера (клиентам .2, .3, ...)."""
+    net = ipaddress.ip_network(str(cfg.get("VPN_SUBNET", "10.66.0.0/24")).strip(), strict=False)
+    return str(net.network_address + 1)
 
 
 def gen_samba(cfg: dict) -> str:
@@ -643,6 +813,73 @@ def gen_minidlna(cfg: dict) -> str:
         "\toption friendly_name 'PC-router DLNA'\n"
         "\toption album_art_names 'Cover.jpg/cover.jpg/AlbumArtSmall.jpg/AlbumArt.jpg'\n"
     )
+
+def gen_ddns(cfg: dict) -> str:
+    """UCI ddns-scripts: один сервис. DuckDNS — пресет update_url; custom — свой URL.
+    [IP]/[DOMAIN]/[PASSWORD] подставляет сам ddns-scripts при обновлении."""
+    mode = cfg.get("PC_ROUTER_MODE", "routed")
+    iface = {"routed": "wwan", "wired": "wan", "bridged": "lan"}.get(mode, "wwan")
+    provider = str(cfg.get("DDNS_PROVIDER", "duckdns")).strip().lower()
+    domain = str(cfg.get("DDNS_DOMAIN", "")).strip()
+    if provider == "duckdns":
+        update_url = "https://www.duckdns.org/update?domains=[DOMAIN]&token=[PASSWORD]&ip=[IP]"
+    else:
+        update_url = str(cfg.get("DDNS_UPDATE_URL", "")).strip()
+    return (
+        "config service 'pcrouter'\n"
+        "\toption enabled '1'\n"
+        f"\toption interface '{iface}'\n"
+        "\toption service_name 'custom'\n"
+        f"\toption domain {uci_quote(domain)}\n"
+        f"\toption password {uci_quote(cfg.get('DDNS_TOKEN', ''))}\n"
+        "\toption use_ipv6 '0'\n"
+        "\toption check_interval '10'\n"
+        "\toption check_unit 'minutes'\n"
+        f"\toption update_url {uci_quote(update_url)}\n"
+    )
+
+
+def gen_transmission(cfg: dict) -> str:
+    """UCI transmission-daemon: качает в <storage>/torrents, веб-интерфейс на 9091
+    (доступен только из LAN/VPN: WAN-зона firewall его не открывает)."""
+    mount = cfg.get("STORAGE_MOUNT", "/mnt/storage")
+    return (
+        "config transmission-daemon 'main'\n"
+        "\toption enabled '1'\n"
+        f"\toption config_dir '{mount}/.transmission'\n"
+        f"\toption download_dir '{mount}/torrents'\n"
+        "\toption incomplete_dir_enabled '1'\n"
+        f"\toption incomplete_dir '{mount}/torrents/.incomplete'\n"
+        "\toption watch_dir_enabled '0'\n"
+        "\toption peer_port '51413'\n"
+        "\toption rpc_enabled '1'\n"
+        "\toption rpc_port '9091'\n"
+        "\toption rpc_bind_address '0.0.0.0'\n"
+        "\toption rpc_authentication_required '0'\n"
+        "\toption rpc_whitelist_enabled '0'\n"
+        "\toption umask '2'\n"
+        "\toption ratio_limit_enabled '0'\n"
+    )
+
+
+def gen_upnp(cfg: dict) -> str:
+    """UCI miniupnpd: UPnP на LAN; внешний интерфейс — по режиму (wwan/wan)."""
+    mode = cfg.get("PC_ROUTER_MODE", "routed")
+    ext = {"routed": "wwan", "wired": "wan", "bridged": "lan"}.get(mode, "wwan")
+    parts = [
+        "config upnpd 'main'\n"
+        "\toption enabled '1'\n"
+        "\toption internal_iface 'lan'\n"
+        f"\tlist external_iface '{ext}'\n"
+        "\toption port '5000'\n"
+        "\toption upnp_lease_file '/tmp/upnp.leases'\n"
+        "\toption igd_v2 '1'\n"
+        "\toption debug '0'\n"
+        "\toption log_output '0'\n"
+        "\toption secure_mode '1'\n"
+    ]
+    return "".join(parts)
+
 
 def gen_pc_router_env(cfg: dict) -> str:
     """Shell-env без секретов — читается скриптами на самом роутере."""
@@ -699,6 +936,30 @@ def summary_dict(cfg: dict) -> dict:
             "filebrowser": truthy(cfg.get("ENABLE_FILEBROWSER", "0")),
             "home_assistant": truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")),
             "zigbee2mqtt": truthy(cfg.get("ENABLE_ZIGBEE2MQTT", "0")),
+            "vpn_wireguard": truthy(cfg.get("ENABLE_VPN", "0")),
+            "ddns": truthy(cfg.get("ENABLE_DDNS", "0")),
+            "guest_wifi": truthy(cfg.get("ENABLE_GUEST_WIFI", "0")),
+            "torrent": truthy(cfg.get("ENABLE_TORRENT", "0")),
+            "traffic_stats": truthy(cfg.get("ENABLE_TRAFFIC_STATS", "0")),
+            "upnp": truthy(cfg.get("ENABLE_UPNP", "0")),
+        },
+        "remote_access": {
+            "vpn": {
+                "enabled": truthy(cfg.get("ENABLE_VPN", "0")),
+                "port": cfg.get("VPN_PORT"),
+                "server_ip": vpn_server_ip(cfg) if truthy(cfg.get("ENABLE_VPN", "0")) else None,
+                "subnet": cfg.get("VPN_SUBNET"),
+            },
+            "ddns": {
+                "enabled": truthy(cfg.get("ENABLE_DDNS", "0")),
+                "provider": cfg.get("DDNS_PROVIDER"),
+                "domain": cfg.get("DDNS_DOMAIN") or None,
+            },
+            "guest_wifi": {
+                "enabled": truthy(cfg.get("ENABLE_GUEST_WIFI", "0")),
+                "ssid": cfg.get("GUEST_SSID") if truthy(cfg.get("ENABLE_GUEST_WIFI", "0")) else None,
+                "ip": cfg.get("GUEST_IP") if truthy(cfg.get("ENABLE_GUEST_WIFI", "0")) else None,
+            },
         },
         "warnings": build_warnings(cfg),
     }
@@ -742,6 +1003,19 @@ def build_warnings(cfg: dict) -> list:
         w.append("AP_PASSWORD пуст: точка доступа будет с пустым ключом — небезопасно, задайте пароль.")
     if not cfg.get("ROOT_PASSWORD"):
         w.append("ROOT_PASSWORD пуст: при сборке будет сгенерирован/оставлен пустым — обязательно задайте пароль root.")
+    if truthy(cfg.get("ENABLE_VPN", "0")) and not truthy(cfg.get("ENABLE_DDNS", "0")):
+        w.append(
+            "WireGuard VPN включён, но DDNS выключен: для подключения извне нужен стабильный "
+            "адрес — DDNS-домен (DuckDNS) или публичный IP провайдера — и проброс UDP-порта "
+            "VPN_PORT на главном роутере к этому PC-router (см. docs/REMOTE_ACCESS.md)."
+        )
+    if truthy(cfg.get("ENABLE_GUEST_WIFI", "0")) and not cfg.get("GUEST_PASSWORD"):
+        w.append("ENABLE_GUEST_WIFI включён с пустым GUEST_PASSWORD: гостевая сеть открыта (без пароля) — удобно для гостей, но любой nearby сможет пользоваться интернетом.")
+    if truthy(cfg.get("ENABLE_TORRENT", "0")):
+        w.append(
+            "Transmission (веб на :9091) доступен только из LAN/VPN: WAN-зона firewall его не открывает. "
+            "Не пробрасывайте 9091 на главном роутере в интернет."
+        )
     if not cfg.get("SAMBA_PASSWORD") and truthy(cfg.get("ENABLE_SAMBA", "0")):
         w.append("SAMBA_PASSWORD пуст: шаринг Samba работает гостевым на запись в домашней LAN. Задайте пароль для ограничения доступа.")
     return w
@@ -768,6 +1042,12 @@ def write_outputs(cfg: dict, out_dir: Path) -> dict:
         files["nfs_exports"] = w("etc/exports.d/pc-router.exports", gen_nfs_exports(cfg))
     if truthy(cfg.get("ENABLE_DLNA", "0")):
         files["minidlna"] = w("etc/config/minidlna", gen_minidlna(cfg))
+    if truthy(cfg.get("ENABLE_DDNS", "0")):
+        files["ddns"] = w("etc/config/ddns", gen_ddns(cfg))
+    if truthy(cfg.get("ENABLE_TORRENT", "0")):
+        files["transmission"] = w("etc/config/transmission", gen_transmission(cfg))
+    if truthy(cfg.get("ENABLE_UPNP", "0")):
+        files["upnpd"] = w("etc/config/upnpd", gen_upnp(cfg))
     if truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
         files["avahi_daemon"] = w(
             "etc/avahi/avahi-daemon.conf",
@@ -792,6 +1072,13 @@ def write_outputs(cfg: dict, out_dir: Path) -> dict:
     txt.append("Сервисы:")
     for name, on in summary["services"].items():
         txt.append(f"  {'ВКЛ ' if on else 'выкл'} {name}")
+    txt.append("")
+    ra = summary["remote_access"]
+    txt.append("Удалённый доступ (см. docs/REMOTE_ACCESS.md):")
+    txt.append(f"  WireGuard VPN:    {'ВКЛ' if ra['vpn']['enabled'] else 'выкл'}"
+               + (f" порт {ra['vpn']['port']} UDP, сервер {ra['vpn']['server_ip']} (клиенты: pc-router-vpn add-client)" if ra['vpn']['enabled'] else ""))
+    txt.append(f"  DDNS:             {'ВКЛ ' + str(ra['ddns']['domain']) if ra['ddns']['enabled'] else 'выкл'}")
+    txt.append(f"  Гостевая WiFi:    {'ВКЛ ' + str(ra['guest_wifi']['ssid']) if ra['guest_wifi']['enabled'] else 'выкл'}")
     txt.append("")
     txt.append("Адреса управления:")
     for name, url in summary["management_urls"].items():

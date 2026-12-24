@@ -57,18 +57,108 @@ print_text() {
     else
         echo "  выключен в конфигурации"
     fi
+    section "Устройства (DHCP)"
+    if [ -r /tmp/dhcp.leases ]; then
+        awk '{printf "  %-16s %-18s %s\n", $3, $4, $2}' /tmp/dhcp.leases 2>/dev/null || true
+        echo "  Всего аренд: $(wc -l < /tmp/dhcp.leases 2>/dev/null | tr -d ' ')"
+    else
+        echo "  (нет DHCP-аренд: /tmp/dhcp.leases пуст или отсутствует)"
+    fi
+    section "VPN / DDNS / гость / торрент"
+    if pcr_is_enabled ENABLE_VPN; then
+        local vpn_peers
+        vpn_peers="$(uci -q show network 2>/dev/null | grep -cE '^network\.[^.]+\.public_key=' || true)"
+        case "$vpn_peers" in (*[!0-9]*|'') vpn_peers=0 ;; esac
+        echo "  WireGuard: включён (порт ${VPN_PORT:-51820}/udp), пиров в UCI: $vpn_peers, клиенты: pc-router-vpn list-clients"
+    else
+        echo "  WireGuard: выключен в конфигурации"
+    fi
+    if pcr_is_enabled ENABLE_DDNS; then
+        echo "  DDNS: включён (${DDNS_PROVIDER:-duckdns} ${DDNS_DOMAIN:-})"
+    else
+        echo "  DDNS: выключен (для доступа извне обычно нужен вместе с VPN)"
+    fi
+    if pcr_is_enabled ENABLE_GUEST_WIFI; then
+        echo "  Гость WiFi: ${GUEST_SSID:-} — изолированная сеть (только интернет)"
+    fi
+    if pcr_is_enabled ENABLE_TORRENT; then
+        echo "  Transmission: http://$LAN_IP:9091 (доступен только из LAN/VPN)"
+    fi
+    if pcr_is_enabled ENABLE_TRAFFIC_STATS; then
+        echo "  Статистика трафика: LuCI -> Status -> Nlbwmon (если установлен luci-app-nlbwmon)"
+    fi
     section "Последние логи pc-router"
     logread 2>/dev/null | grep -i "pc-router" | tail -n 15 || true
     echo
     echo "Управление: LuCI http://$LAN_IP/ | HA http://$LAN_IP:8123 | файлы http://$LAN_IP:8082 | панель http://$LAN_IP/pc-router.html"
 }
 
+bool_env() { if pcr_is_enabled "$1"; then echo true; else echo false; fi; }
+
 print_json() {
     command -v jq >/dev/null 2>&1 || { echo "jq не установлен — JSON недоступен" >&2; return 1; }
-    local up st_fb mounts
+    local up st_fb mounts hostname_v
     up="$(cat /proc/uptime 2>/dev/null | awk '{printf "%d", $1}')"
     if pcr_storage_mounted; then st_fb="true"; else st_fb="false"; fi
-    mounts="$(df -h "$STORAGE_MOUNT" 2>/dev/null | awk 'NR==2{print $3"/"$2" used=" $5}')"
+    mounts="$(df -h "$STORAGE_MOUNT" 2>/dev/null | awk 'NR==2{print $3"/"$2" used="$5}')"
+    hostname_v="$(cat /proc/sys/kernel/hostname 2>/dev/null || hostname -s 2>/dev/null || echo PC-router)"
+
+    # WAN по default-маршруту: устройство, его IP и счётчики трафика
+    local wan_dev wan_ip rx tx
+    wan_dev="$(ip route 2>/dev/null | awk '/^default/{print $5; exit}')"
+    wan_ip=""; rx=0; tx=0
+    if [ -n "$wan_dev" ]; then
+        wan_ip="$(ip -4 addr show "$wan_dev" 2>/dev/null | awk '/inet /{sub(/\/.*/,"",$2); print $2; exit}')"
+        rx="$(cat "/sys/class/net/$wan_dev/statistics/rx_bytes" 2>/dev/null || echo 0)"
+        tx="$(cat "/sys/class/net/$wan_dev/statistics/tx_bytes" 2>/dev/null || echo 0)"
+    fi
+    case "$rx" in (*[!0-9]*|'') rx=0 ;; esac
+    case "$tx" in (*[!0-9]*|'') tx=0 ;; esac
+
+    # WiFi: сигнал аплинка (STA-радио) и число клиентов AP
+    local wifi_signal wifi_clients sta_r ap_r
+    wifi_signal=""; wifi_clients=0
+    sta_r="${WIFI_RADIO_FOR_STA:-radio0}"; ap_r="${WIFI_RADIO_FOR_AP:-radio0}"
+    if command -v iwinfo >/dev/null 2>&1; then
+        wifi_signal="$(iwinfo "$sta_r" info 2>/dev/null | awk '/Signal:/{print $2; exit}')"
+        wifi_clients="$(iwinfo "$ap_r" assoclist 2>/dev/null | grep -cE '^[0-9A-Fa-f]{2}:' || true)"
+        case "$wifi_clients" in (*[!0-9]*|'') wifi_clients=0 ;; esac
+    fi
+
+    # Клиенты по DHCP-арендам: expiry mac ip hostname clientid
+    local clients_json="[]"
+    if [ -r /tmp/dhcp.leases ]; then
+        local _exp mac cip chost _cid
+        while read -r _exp mac cip chost _cid; do
+            [ -n "${cip:-}" ] || continue
+            clients_json="$(printf '%s' "$clients_json" | jq -c --arg mac "$mac" --arg ip "$cip" --arg host "${chost:-}" '. + [{mac:$mac,ip:$ip,hostname:$host}]' 2>/dev/null || printf '%s' "$clients_json")"
+        done < /tmp/dhcp.leases
+    fi
+
+    # Запущенные docker-контейнеры (имена)
+    local docker_json="[]"
+    if command -v docker >/dev/null 2>&1; then
+        local cname
+        for cname in $(docker ps --format '{{.Names}}' 2>/dev/null); do
+            docker_json="$(printf '%s' "$docker_json" | jq -c --arg n "$cname" '. + [$n]' 2>/dev/null || printf '%s' "$docker_json")"
+        done
+    fi
+
+    # VPN/DDNS/сервисы
+    local vpn_init="false" vpn_peers=0
+    if [ -n "$(uci -q get network.wg0.private_key 2>/dev/null || true)" ]; then vpn_init="true"; fi
+    vpn_peers="$(uci -q show network 2>/dev/null | grep -cE '^network\.[^.]+\.public_key=' || true)"
+    case "$vpn_peers" in (*[!0-9]*|'') vpn_peers=0 ;; esac
+
+    # Информация о сборке образа (BUILD_TAG — тег релиза, если собирали по тегу)
+    local bi_openwrt="" bi_commit="" bi_date="" bi_tag=""
+    if [ -r /etc/pc-router/build-info.env ]; then
+        bi_openwrt="$(sed -n 's/^BUILD_OPENWRT_VERSION=//p' /etc/pc-router/build-info.env | head -n1)"
+        bi_commit="$(sed -n 's/^BUILD_GIT_COMMIT=//p' /etc/pc-router/build-info.env | head -n1)"
+        bi_date="$(sed -n 's/^BUILD_DATE=//p' /etc/pc-router/build-info.env | head -n1)"
+        bi_tag="$(sed -n 's/^BUILD_TAG=//p' /etc/pc-router/build-info.env | head -n1)"
+    fi
+
     jq -n \
         --arg mode "${PC_ROUTER_MODE:-}" \
         --arg lan_ip "${LAN_IP:-}" \
@@ -78,9 +168,40 @@ print_json() {
         --arg storage_usage "$mounts" \
         --arg ha_url "http://${LAN_IP:-}:8123" \
         --arg fb_url "http://${LAN_IP:-}:8082" \
-        '{mode:$mode, lan_ip:$lan_ip, storage:$storage, storage_mounted:$storage_mounted,
+        --arg hostname "$hostname_v" \
+        --arg wan_dev "$wan_dev" --arg wan_ip "$wan_ip" \
+        --argjson rx_bytes "$rx" --argjson tx_bytes "$tx" \
+        --arg ap_ssid "${AP_SSID:-}" --arg uplink_ssid "${UPLINK_SSID:-}" \
+        --arg wifi_signal "$wifi_signal" --argjson wifi_clients "$wifi_clients" \
+        --argjson clients "$clients_json" \
+        --argjson docker_containers "$docker_json" \
+        --argjson vpn_enabled "$(bool_env ENABLE_VPN)" \
+        --argjson vpn_initialized "$vpn_init" \
+        --argjson vpn_peers "$vpn_peers" \
+        --arg vpn_port "${VPN_PORT:-}" \
+        --argjson ddns_enabled "$(bool_env ENABLE_DDNS)" \
+        --arg ddns_domain "${DDNS_DOMAIN:-}" \
+        --argjson guest_enabled "$(bool_env ENABLE_GUEST_WIFI)" \
+        --arg guest_ssid "${GUEST_SSID:-}" \
+        --argjson torrent_enabled "$(bool_env ENABLE_TORRENT)" \
+        --argjson dlna_enabled "$(bool_env ENABLE_DLNA)" \
+        --argjson traffic_enabled "$(bool_env ENABLE_TRAFFIC_STATS)" \
+        --argjson upnp_enabled "$(bool_env ENABLE_UPNP)" \
+        --arg bi_openwrt "$bi_openwrt" --arg bi_commit "$bi_commit" \
+        --arg bi_date "$bi_date" --arg bi_tag "$bi_tag" \
+        '{mode:$mode, lan_ip:$lan_ip, hostname:$hostname,
+          storage:$storage, storage_mounted:$storage_mounted,
           uptime_seconds:$uptime_seconds, storage_usage:$storage_usage,
-          urls:{home_assistant:$ha_url, filebrowser:$fb_url}}'
+          urls:{home_assistant:$ha_url, filebrowser:$fb_url},
+          wan:{device:$wan_dev, ip:$wan_ip, rx_bytes:$rx_bytes, tx_bytes:$tx_bytes},
+          wifi:{ap_ssid:$ap_ssid, uplink_ssid:$uplink_ssid, signal_dbm:$wifi_signal, clients:$wifi_clients},
+          clients:$clients,
+          services:{docker_containers:$docker_containers,
+                    vpn:{enabled:$vpn_enabled, initialized:$vpn_initialized, peers:$vpn_peers, port:$vpn_port},
+                    ddns:{enabled:$ddns_enabled, domain:$ddns_domain},
+                    guest:{enabled:$guest_enabled, ssid:$guest_ssid},
+                    torrent:$torrent_enabled, dlna:$dlna_enabled, traffic_stats:$traffic_enabled, upnp:$upnp_enabled},
+          build:{openwrt:$bi_openwrt, git_commit:$bi_commit, date:$bi_date, tag:$bi_tag}}'
 }
 
 case "${1:-}" in
