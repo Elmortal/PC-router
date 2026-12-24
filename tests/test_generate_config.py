@@ -369,3 +369,51 @@ class TestKeeneticFeatures(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFrpRelay(unittest.TestCase):
+    def test_relay_default_off(self):
+        cfg = base_cfg()
+        self.assertEqual(gen.validate(cfg), [])
+        s = gen.summary_dict(cfg)
+        self.assertFalse(s["remote_access"]["relay"]["enabled"])
+        self.assertFalse(s["services"]["relay_frp"])
+
+    def test_relay_toml_and_summary(self):
+        cfg = base_cfg(ENABLE_RELAY="1", FRP_SERVER_ADDR="vps.example.com",
+                       FRP_TOKEN="topsecret42", FRP_REMOTE_HA_PORT="18123",
+                       FRP_REMOTE_PANEL_PORT="18080")
+        self.assertEqual(gen.validate(cfg), [])
+        toml = gen.gen_frp_toml(cfg)
+        self.assertIn('serverAddr = "vps.example.com"', toml)
+        self.assertIn("auth.token", toml)
+        self.assertIn('name = "pcrouter-ha"', toml)
+        self.assertIn("remotePort = 18123", toml)
+        self.assertIn("localPort = 8123", toml)
+        s = gen.summary_dict(cfg)
+        self.assertTrue(s["remote_access"]["relay"]["enabled"])
+        self.assertEqual(s["remote_access"]["relay"]["server"], "vps.example.com")
+        self.assertEqual(s["remote_access"]["relay"]["ha_remote_port"], "18123")
+        self.assertNotIn("topsecret42", str(s))
+        self.assertTrue(s["services"]["relay_frp"])
+
+    def test_relay_validation(self):
+        cfg = base_cfg(ENABLE_RELAY="1", FRP_SERVER_ADDR="", FRP_TOKEN="")
+        errs = [e for e in gen.validate(cfg) if "FRP" in e]
+        self.assertTrue(any("FRP_SERVER_ADDR" in e for e in errs), errs)
+        self.assertTrue(any("FRP_TOKEN" in e for e in errs), errs)
+        cfg2 = base_cfg(ENABLE_RELAY="1", FRP_SERVER_ADDR="vps.example.com",
+                        FRP_TOKEN="t", FRP_REMOTE_HA_PORT="18080", FRP_REMOTE_PANEL_PORT="18080")
+        errs2 = [e for e in gen.validate(cfg2) if "FRP" in e]
+        self.assertTrue(any("различаться" in e for e in errs2), errs2)
+
+    def test_relay_outputs_secret_file(self):
+        cfg = base_cfg(ENABLE_RELAY="1", FRP_SERVER_ADDR="vps.example.com", FRP_TOKEN="tok")
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            files = gen.write_outputs(cfg, out)
+            frp = out / "etc/frp/frpc.toml"
+            self.assertIn("frpc_toml", files)
+            self.assertTrue(frp.is_file())
+            self.assertEqual(oct(frp.stat().st_mode & 0o777), "0o600")
+            self.assertIn("tok", frp.read_text())

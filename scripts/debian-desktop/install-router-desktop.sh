@@ -1,0 +1,366 @@
+#!/usr/bin/env bash
+# PC-router: ДЕСКТОПНЫЙ профиль — Debian/Ubuntu + KDE Plasma на самом железе.
+#
+# Зачем: если нужен настоящий рабочий стол с монитором/мышью (как KDE на обычном
+# ПК), а сетевые функции роутера — на этой же машине. OpenWrt-профиль для этого
+# не подходит: в его фидах нет десктопных пакетов в принципе (см. docs/DESKTOP.md).
+#
+# Что ставит этот скрипт (идемпотентно, всё через переменные окружения):
+#   * KDE Plasma + SDDM с автологином пользователя router и киоском панели
+#     (Chromium на весь экран открывает локальную панель PC-router);
+#   * маршрутизацию: nftables NAT (uplink = интерфейс по default route),
+#     dnsmasq (LAN 192.168.5.0/24), hostapd (своя WiFi-точка),
+#     NetworkManager — только для WiFi-аплинка (STA), если задан UPLINK_SSID;
+#   * контейнеры HA/FileBrowser/Samba — существующим
+#     scripts/install-debian-services.sh;
+#   * WireGuard (pc-router-vpn, файловый бэкенд) и панель
+#     (scripts/debian-desktop/pc-router-panel.py, порт 80);
+#   * frpc-релей к вашему VPS — если задан FRP_SERVER_ADDR (KeenDNS-аналог).
+#
+# Запуск на целевом ПК (Debian 12 или новее, Ubuntu 24.04+):
+#   sudo AP_SSID=PC-Router AP_PASSWORD=... UPLINK_SSID=MainRouter UPLINK_PASSWORD=... \
+#        ./scripts/debian-desktop/install-router-desktop.sh
+#   ./scripts/debian-desktop/install-router-desktop.sh --dry-run   # только план
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) DRY_RUN=1; shift ;;
+        -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
+        *) echo "Неизвестный аргумент: $1" >&2; exit 2 ;;
+    esac
+done
+
+AP_SSID="${AP_SSID:-PC-Router}"
+AP_PASSWORD="${AP_PASSWORD:-}"
+UPLINK_SSID="${UPLINK_SSID:-}"
+UPLINK_PASSWORD="${UPLINK_PASSWORD:-}"
+STA_IFACE="${STA_IFACE:-wlan0}"
+AP_IFACE="${AP_IFACE:-wlanap0}"
+LAN_IP="${LAN_IP:-192.168.5.1}"
+LAN_NETMASK="${LAN_NETMASK:-255.255.255.0}"
+STORAGE_PATH="${STORAGE_PATH:-/mnt/storage}"
+TIME_ZONE="${TIME_ZONE:-Europe/Amsterdam}"
+DESKTOP_USER="${DESKTOP_USER:-router}"
+WIFI_BAND="${WIFI_BAND:-5}"
+FRP_SERVER_ADDR="${FRP_SERVER_ADDR:-}"
+FRP_SERVER_PORT="${FRP_SERVER_PORT:-7000}"
+FRP_TOKEN="${FRP_TOKEN:-}"
+FRP_REMOTE_HA_PORT="${FRP_REMOTE_HA_PORT:-18123}"
+FRP_REMOTE_PANEL_PORT="${FRP_REMOTE_PANEL_PORT:-18080}"
+FRP_VERSION="${FRP_VERSION:-0.62.1}"
+PANEL_DIR="/opt/pc-router"
+LAN_PREFIX="$(printf '%s' "$LAN_IP" | cut -d. -f1-3)"
+
+log() { echo "==> $*"; }
+run() {
+    if [ "$DRY_RUN" = "1" ]; then echo "+ $*"; else "$@"; fi
+}
+write_file() { # write_file PATH < content
+    local path="$1" content
+    content="$(cat)"
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "[dry-run] write $path:"
+        printf '%s\n' "$content" | sed 's/^/    /'
+        return 0
+    fi
+    mkdir -p "$(dirname "$path")"
+    printf '%s\n' "$content" > "$path"
+}
+
+if [ "$DRY_RUN" != "1" ] && [ "$(id -u)" != "0" ]; then
+    echo "Нужны права root. Запуск: sudo AP_SSID=... $0" >&2
+    exit 1
+fi
+
+log "PC-router ДЕСКТОПНЫЙ профиль (Debian + KDE): AP=$AP_SSID LAN=$LAN_IP storage=$STORAGE_PATH user=$DESKTOP_USER dry-run=$DRY_RUN"
+
+# ── 1. Пакеты ────────────────────────────────────────────────────────────────
+log "[1/9] Пакеты: KDE Plasma, SDDM, Chromium, hostapd, dnsmasq, nftables, Docker, Samba, WireGuard"
+run apt-get update -qq
+run apt-get install -y kde-plasma-desktop sddm chromium network-manager hostapd dnsmasq nftables \
+    docker.io curl ca-certificates samba wireguard-tools python3 iw jq util-linux
+
+# ── 2. Пользователь рабочего стола + автологин ───────────────────────────────
+log "[2/9] Пользователь $DESKTOP_USER и автологин KDE"
+if [ "$DRY_RUN" = "1" ]; then
+    echo "+ useradd -m -s /bin/bash $DESKTOP_USER (если нет); группы: sudo,video,render,input,audio,docker"
+else
+    id "$DESKTOP_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$DESKTOP_USER"
+    usermod -aG sudo,video,render,input,audio,docker "$DESKTOP_USER" || true
+fi
+write_file /etc/sudoers.d/pc-router <<EOF
+# PC-router desktop profile: пользователь рабочего стола может sudo без пароля
+# (удобно для киоска дома; уберите файл, если нужна парольная защита sudo).
+$DESKTOP_USER ALL=(ALL) NOPASSWD:ALL
+EOF
+run chmod 440 /etc/sudoers.d/pc-router
+write_file /etc/sddm.conf.d/pc-router.conf <<EOF
+[Autologin]
+User=$DESKTOP_USER
+Session=plasma
+Relogin=false
+EOF
+
+# ── 3. Инaтерфейсы: uplink (default route), LAN, AP ──────────────────────────
+UPLINK_IF="$(ip route 2>/dev/null | awk '/^default/{print $5; exit}')"
+[ -n "$UPLINK_IF" ] || UPLINK_IF="eth0"
+UPSTREAM_GW="$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')"
+[ -n "$UPSTREAM_GW" ] || UPSTREAM_GW="192.168.0.1"
+LAN_IF=""
+for n in /sys/class/net/eth*; do
+    [ -e "$n" ] || continue
+    b="$(basename "$n")"
+    [ "$b" != "$UPLINK_IF" ] && LAN_IF="$b" && break
+done
+[ -n "$LAN_IF" ] || LAN_IF="$UPLINK_IF"
+log "[3/9] Интерфейсы: uplink=$UPLINK_IF (шлюз $UPSTREAM_GW), LAN=$LAN_IF, STA=$STA_IFACE, AP=$AP_IFACE"
+
+write_file /etc/sysctl.d/99-pc-router.conf <<EOF
+net.ipv4.ip_forward=1
+net.ipv6.conf.all.forwarding=1
+EOF
+run sysctl --system
+
+write_file /usr/local/sbin/pc-router-lan-up.sh <<EOF
+#!/bin/sh
+# PC-router: виртуальный AP-интерфейс + адреса LAN (вызывается systemd-юнитом)
+iw phy phy0 interface add $AP_IFACE type __ap 2>/dev/null || true
+ip link set $AP_IFACE up 2>/dev/null || true
+ip addr flush dev $LAN_IF 2>/dev/null || true
+ip addr add $LAN_IP/24 dev $LAN_IF 2>/dev/null || true
+ip addr add $LAN_IP/24 dev $AP_IFACE 2>/dev/null || true
+ip link set $LAN_IF up 2>/dev/null || true
+EOF
+run chmod +x /usr/local/sbin/pc-router-lan-up.sh
+write_file /etc/systemd/system/pc-router-lan.service <<EOF
+[Unit]
+Description=PC-router LAN interfaces (virtual AP + LAN addresses)
+Before=hostapd.service dnsmasq.service
+After=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pc-router-lan-up.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# ── 4. Файрвол/NAT (nftables) ─────────────────────────────────────────────────
+log "[4/9] nftables: NAT на $UPLINK_IF, форвард из LAN/AP/VPN"
+write_file /etc/nftables.d/pc-router.nft <<EOF
+table ip pcrouter {
+    chain postrouting {
+        type nat hook postrouting priority 100; policy accept;
+        oifname "$UPLINK_IF" masquerade
+    }
+    chain forward {
+        type filter hook forward priority 0; policy drop;
+        ct state established,related accept
+        iifname { "$LAN_IF", "$AP_IFACE", "wg0" } accept
+    }
+    chain input {
+        type filter hook input priority 0; policy drop;
+        iif "lo" accept
+        ct state established,related accept
+        ip protocol icmp accept
+        iifname "$UPLINK_IF" udp dport 68 accept
+        iifname { "$LAN_IF", "$AP_IFACE", "wg0" } udp dport { 53, 67 } accept
+        iifname { "$LAN_IF", "$AP_IFACE", "wg0" } tcp dport { 22, 80, 443, 445, 8123, 8082, 9091 } accept
+    }
+}
+EOF
+write_file /etc/systemd/system/pc-router-firewall.service <<EOF
+[Unit]
+Description=PC-router firewall/NAT (nftables)
+After=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/nftables.d/pc-router.nft
+ExecStop=/usr/sbin/nft delete table ip pcrouter
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# ── 5. DHCP/DNS (dnsmasq) + WiFi-точка (hostapd), аплинк WiFi (NM) ───────────
+log "[5/9] dnsmasq + hostapd (AP $AP_SSID), аплинк $STA_IFACE"
+write_file /etc/dnsmasq.d/pc-router.conf <<EOF
+interface=$LAN_IF
+interface=$AP_IFACE
+bind-interfaces
+domain=lan
+local=/lan/
+dhcp-range=$LAN_PREFIX.100,$LAN_PREFIX.249,255.255.255.0,12h
+server=$UPSTREAM_GW
+EOF
+if [ "$WIFI_BAND" = "5" ]; then HW_MODE="a"; CHANNEL="36"; else HW_MODE="g"; CHANNEL="6"; fi
+if [ -n "$AP_PASSWORD" ]; then
+    WPA_LINES="wpa=2
+wpa_passphrase=$AP_PASSWORD
+wpa_key_mgmt=WPA-PSK"
+else
+    WPA_LINES="wpa=0"
+    echo "ВНИМАНИЕ: AP_PASSWORD пуст — точка доступа открытая (без пароля)."
+fi
+write_file /etc/hostapd/pc-router.conf <<EOF
+interface=$AP_IFACE
+driver=nl80211
+ssid=$AP_SSID
+country_code=NL
+hw_mode=$HW_MODE
+channel=$CHANNEL
+ieee80211n=1
+wmm_enabled=1
+$WPA_LINES
+EOF
+write_file /etc/default/hostapd <<EOF
+DAEMON_CONF="/etc/hostapd/pc-router.conf"
+EOF
+run systemctl enable hostapd dnsmasq
+
+write_file /etc/NetworkManager/conf.d/pc-router.conf <<EOF
+[keyfile]
+unmanaged-devices=interface-name:$AP_IFACE;interface-name:$LAN_IF
+EOF
+if [ -n "$UPLINK_SSID" ]; then
+    if [ -n "$UPLINK_PASSWORD" ]; then
+        run nmcli connection delete pc-router-uplink
+        run nmcli connection add type wifi con-name pc-router-uplink ifname "$STA_IFACE" ssid "$UPLINK_SSID" \
+            wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$UPLINK_PASSWORD"
+    else
+        run nmcli connection delete pc-router-uplink
+        run nmcli connection add type wifi con-name pc-router-uplink ifname "$STA_IFACE" ssid "$UPLINK_SSID"
+    fi
+    run nmcli connection modify pc-router-uplink ipv4.method auto wifi.powersave 2 connection.autoconnect yes
+fi
+
+# ── 6. Контейнеры HA/FileBrowser + Samba (существующий установщик) ───────────
+log "[6/9] Контейнеры и Samba (scripts/install-debian-services.sh)"
+run bash "$ROOT_DIR/scripts/install-debian-services.sh" --storage "$STORAGE_PATH" --timezone "$TIME_ZONE"
+
+# ── 7. WireGuard (pc-router-vpn, файловый бэкенд) ────────────────────────────
+log "[7/9] WireGuard сервер"
+run mkdir -p /usr/libexec/pc-router /etc/pc-router /etc/wireguard/clients
+run cp "$ROOT_DIR/openwrt/files/usr/libexec/pc-router/common.sh" /usr/libexec/pc-router/common.sh
+run cp "$ROOT_DIR/openwrt/files/usr/sbin/pc-router-vpn" /usr/local/sbin/pc-router-vpn
+run chmod +x /usr/local/sbin/pc-router-vpn
+write_file /etc/pc-router/pc-router.env <<EOF
+PC_ROUTER_MODE='debian'
+LAN_IP='$LAN_IP'
+LAN_NETMASK='$LAN_NETMASK'
+UPLINK_SUBNET='$UPSTREAM_GW/24'
+STORAGE_MOUNT='$STORAGE_PATH'
+ENABLE_VPN='1'
+VPN_PORT='51820'
+VPN_SUBNET='10.66.0.0/24'
+ENABLE_DDNS='0'
+EOF
+run /usr/local/sbin/pc-router-vpn init
+run systemctl enable wg-quick@wg0
+
+# ── 8. Релей frp (KeenDNS-аналог), если задан VPS ────────────────────────────
+if [ -n "$FRP_SERVER_ADDR" ]; then
+    log "[8/9] frpc-релей -> $FRP_SERVER_ADDR:$FRP_SERVER_PORT"
+    arch="$(uname -m)"; [ "$arch" = "x86_64" ] && arch="amd64"
+    run curl -fsSL -o /tmp/frp.tar.gz "https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}/frp_${FRP_VERSION}_linux_${arch}.tar.gz"
+    run tar -xzf /tmp/frp.tar.gz -C /tmp
+    run install -m 0755 "/tmp/frp_${FRP_VERSION}_linux_${arch}/frpc" /usr/local/bin/frpc
+    write_file /etc/frp/frpc.toml <<EOF
+serverAddr = "$FRP_SERVER_ADDR"
+serverPort = $FRP_SERVER_PORT
+auth.method = "token"
+auth.token = "$FRP_TOKEN"
+
+[[proxies]]
+name = "pcrouter-ha"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8123
+remotePort = $FRP_REMOTE_HA_PORT
+
+[[proxies]]
+name = "pcrouter-panel"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 80
+remotePort = $FRP_REMOTE_PANEL_PORT
+EOF
+    run chmod 600 /etc/frp/frpc.toml
+    write_file /etc/systemd/system/pc-router-frpc.service <<EOF
+[Unit]
+Description=PC-router frpc relay client (own VPS)
+After=network-online.target pc-router-panel.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/frpc -c /etc/frp/frpc.toml
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    run systemctl enable pc-router-frpc
+else
+    log "[8/9] Релей frp не задан (FRP_SERVER_ADDR пуст) — пропуск"
+fi
+
+# ── 9. Панель + киоск KDE ────────────────────────────────────────────────────
+log "[9/9] Панель (порт 80) и автозапуск киоска в KDE"
+run mkdir -p "$PANEL_DIR"
+run cp "$SCRIPT_DIR/pc-router-panel.py" "$PANEL_DIR/pc-router-panel.py"
+run cp "$ROOT_DIR/openwrt/files/www/pc-router.html" "$PANEL_DIR/pc-router.html"
+write_file /etc/systemd/system/pc-router-panel.service <<EOF
+[Unit]
+Description=PC-router panel (Debian profile)
+After=network-online.target docker.service
+
+[Service]
+Environment=STORAGE_MOUNT=$STORAGE_PATH
+Environment=AP_SSID=$AP_SSID
+Environment=STA_IFACE=$STA_IFACE
+Environment=AP_IFACE=$AP_IFACE
+Environment=PC_ROUTER_PANEL_HTML=$PANEL_DIR/pc-router.html
+ExecStart=/usr/bin/python3 $PANEL_DIR/pc-router-panel.py --host 0.0.0.0 --port 80
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+run systemctl daemon-reload
+run systemctl enable pc-router-lan.service pc-router-firewall.service pc-router-panel.service hostapd dnsmasq
+
+USER_HOME="$(getent passwd "$DESKTOP_USER" 2>/dev/null | cut -d: -f6)"
+[ -n "$USER_HOME" ] || USER_HOME="/home/$DESKTOP_USER"
+write_file "$USER_HOME/.config/autostart/pc-router-panel.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=PC-router panel
+Comment=Локальная панель роутера на весь экран (KDE-киоск)
+Exec=chromium --kiosk --noerrdialogs --disable-infobars http://$LAN_IP/pc-router.html
+X-GNOME-Autostart-enabled=true
+EOF
+if [ "$DRY_RUN" != "1" ]; then
+    chown -R "$DESKTOP_USER:$DESKTOP_USER" "$USER_HOME/.config/autostart" 2>/dev/null || true
+fi
+
+log "Готово. Перезагрузите ПК: KDE откроется сразу (автологин $DESKTOP_USER) с панелью роутера."
+echo "  Панель:      http://$LAN_IP/pc-router.html (и на самом мониторе — киоском)"
+echo "  LuCI нет:    настройки сети — KDE NetworkManager + файлы в /etc (см. docs/DESKTOP.md)"
+echo "  HA:          http://$LAN_IP:8123   Файлы: http://$LAN_IP:8082"
+echo "  VPN:         pc-router-vpn add-client phone (конфиг для телефона)"
+if [ -n "$FRP_SERVER_ADDR" ]; then
+    echo "  Релей frp:   HA http://$FRP_SERVER_ADDR:$FRP_REMOTE_HA_PORT · панель http://$FRP_SERVER_ADDR:$FRP_REMOTE_PANEL_PORT"
+fi
+echo "  Внимание: пользователь $DESKTOP_USER имеет sudo без пароля (см. /etc/sudoers.d/pc-router)."

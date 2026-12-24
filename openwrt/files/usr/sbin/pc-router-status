@@ -187,6 +187,10 @@ print_json() {
         --argjson dlna_enabled "$(bool_env ENABLE_DLNA)" \
         --argjson traffic_enabled "$(bool_env ENABLE_TRAFFIC_STATS)" \
         --argjson upnp_enabled "$(bool_env ENABLE_UPNP)" \
+        --argjson relay_enabled "$(bool_env ENABLE_RELAY)" \
+        --arg relay_server "${FRP_SERVER_ADDR:-}" \
+        --arg relay_ha_port "${FRP_REMOTE_HA_PORT:-}" \
+        --arg relay_panel_port "${FRP_REMOTE_PANEL_PORT:-}" \
         --arg bi_openwrt "$bi_openwrt" --arg bi_commit "$bi_commit" \
         --arg bi_date "$bi_date" --arg bi_tag "$bi_tag" \
         '{mode:$mode, lan_ip:$lan_ip, hostname:$hostname,
@@ -200,7 +204,8 @@ print_json() {
                     vpn:{enabled:$vpn_enabled, initialized:$vpn_initialized, peers:$vpn_peers, port:$vpn_port},
                     ddns:{enabled:$ddns_enabled, domain:$ddns_domain},
                     guest:{enabled:$guest_enabled, ssid:$guest_ssid},
-                    torrent:$torrent_enabled, dlna:$dlna_enabled, traffic_stats:$traffic_enabled, upnp:$upnp_enabled},
+                    torrent:$torrent_enabled, dlna:$dlna_enabled, traffic_stats:$traffic_enabled, upnp:$upnp_enabled,
+                    relay:{enabled:$relay_enabled, server:$relay_server, ha_remote_port:$relay_ha_port, panel_remote_port:$relay_panel_port}},
           build:{openwrt:$bi_openwrt, git_commit:$bi_commit, date:$bi_date, tag:$bi_tag}}'
 }
 

@@ -638,5 +638,57 @@ exit 0
 
 
 
+
+class TestFrpRelayConsistency(unittest.TestCase):
+    def test_frpc_service_and_build_package(self):
+        init = ROOT / "openwrt/files/etc/init.d/pc-router-frpc"
+        self.assertTrue(init.is_file(), "нет init.d/pc-router-frpc")
+        self.assertIn("frpc.toml", init.read_text())
+        build = (ROOT / "scripts/build-openwrt-image.sh").read_text()
+        self.assertIn('ENABLE_RELAY', build)
+        self.assertIn("frpc", build)
+
+    def test_vps_examples_and_docs(self):
+        self.assertTrue((ROOT / "docs/frp/frps.toml.example").is_file())
+        self.assertTrue((ROOT / "docs/frp/Caddyfile.example").is_file())
+        remote = (ROOT / "docs/REMOTE_ACCESS.md").read_text()
+        self.assertIn("KeenDNS-аналог", remote)
+
+class TestDebianDesktopProfile(unittest.TestCase):
+    def test_installer_exists_with_kde_and_dry_run(self):
+        inst = ROOT / "scripts/debian-desktop/install-router-desktop.sh"
+        self.assertTrue(inst.is_file())
+        self.assertTrue(os.access(inst, os.X_OK), "install-router-desktop.sh не исполняемый")
+        text = inst.read_text()
+        for needle in ("kde-plasma-desktop", "sddm", "chromium", "--kiosk",
+                       "hostapd", "dnsmasq", "nftables", "pc-router-vpn init",
+                       "install-debian-services.sh", "--dry-run"):
+            self.assertIn(needle, text)
+        self.assertIn("DESKTOP.md", (ROOT / "README.md").read_text())
+
+    def test_desktop_doc(self):
+        doc = ROOT / "docs/DESKTOP.md"
+        self.assertTrue(doc.is_file())
+        text = doc.read_text()
+        self.assertIn("OpenWrt", text)
+        self.assertIn("KDE", text)
+
+    def test_panel_build_status_shape(self):
+        import importlib.util as _iu
+        panel = ROOT / "scripts/debian-desktop/pc-router-panel.py"
+        self.assertTrue(panel.is_file())
+        spec = _iu.spec_from_file_location("pc_panel", panel)
+        mod = _iu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        s = mod.build_status()
+        for k in ("mode", "lan_ip", "wan", "wifi", "clients", "services", "build"):
+            self.assertIn(k, s)
+        self.assertEqual(s["mode"], "debian")
+        for k in ("vpn", "relay"):
+            self.assertIn(k, s["services"])
+        txt = mod.status_text(s)
+        self.assertIn("PC-router", txt)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -259,6 +259,7 @@
     if(svc.torrent) tile(list, 'Торренты (Transmission)', 'ok', 'только из LAN/VPN', 'http://'+host+':9091');
     if(svc.traffic_stats) tile(list, 'Статистика трафика', 'ok', 'nlbwmon в LuCI', '/cgi-bin/luci/admin/status');
     if(svc.upnp) tile(list, 'UPnP', 'ok', 'для игр и приложений в LAN', null);
+    if(svc.relay && svc.relay.enabled) tile(list, 'Релей frp (KeenDNS-аналог)', 'ok', (svc.relay.server||'') + ' · HA :' + (svc.relay.ha_remote_port||'') + ' · панель :' + (svc.relay.panel_remote_port||''), null);
     if(svc.dlna) tile(list, 'DLNA / медиа', 'ok', 'видео и фото с хранилища на ТВ', null);
     $('tile-torrent').style.display = svc.torrent ? '' : 'none';
 

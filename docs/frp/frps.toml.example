@@ -1,0 +1,17 @@
+# frps: сервер собственного релея (KeenDNS-аналог) на вашем VPS.
+# Установите бинарник frps с https://github.com/fatedier/frp/releases
+# (файл frps в архиве frp_<версия>_linux_amd64.tar.gz), положите этот конфиг
+# как /etc/frp/frps.toml и запустите: frps -c /etc/frp/frps.toml (или systemd-юнит).
+#
+# Токен ОБЯЗАН совпадать с FRP_TOKEN на роутере (config.secrets.env при сборке
+# образа или FRP_TOKEN при установке Debian-профиля).
+
+bindPort = 7000
+
+auth.method = "token"
+auth.token = "CHANGE_ME_SAME_AS_ROUTER_FRP_TOKEN"
+
+# frpc наших образов ходит без обязательного TLS; для защиты трафика
+# поверх положите HTTPS-прокси (Caddy, см. Caddyfile.example рядом),
+# а порт frps закройте файрволом VPS только тем, кому нужен доступ.
+transport.tls.force = false
