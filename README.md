@@ -231,6 +231,10 @@ powershell -ExecutionPolicy Bypass -File .\windows\build-image.ps1
 # 3) Записать out\*.img.gz на USB из Windows (Rufus в режиме DD или Etcher),
 #    загрузить ПК с флешки по boot-меню (F8-F12) — Windows на диске не тронут.
 
+# Постоянно записать образ на внутренний диск компьютера (например, второй SSD;
+# Windows на системном диске при этом сохраняется, выбор — boot-меню):
+powershell -ExecutionPolicy Bypass -File .\windows\write-to-computer.ps1 -DiskNumber 1
+
 # Проверить без железа (QEMU на Windows, ничего не стирается):
 powershell -ExecutionPolicy Bypass -File .\windows\qemu-test.ps1
 ```
