@@ -50,6 +50,8 @@ DESKTOP_USER="${DESKTOP_USER:-router}"
 # по умолчанию равен имени пользователя — смените после установки: passwd $DESKTOP_USER)
 DESKTOP_PASSWORD="${DESKTOP_PASSWORD:-$DESKTOP_USER}"
 WIFI_BAND="${WIFI_BAND:-5}"
+# Regulatory-домен WiFi точки (hostapd country_code): для России — WIFI_COUNTRY=RU
+WIFI_COUNTRY="${WIFI_COUNTRY:-NL}"
 FRP_SERVER_ADDR="${FRP_SERVER_ADDR:-}"
 FRP_SERVER_PORT="${FRP_SERVER_PORT:-7000}"
 FRP_TOKEN="${FRP_TOKEN:-}"
@@ -149,6 +151,9 @@ if [ "$STA_IFACE" = "$AP_IFACE" ] || [ ! -e "/sys/class/net/$STA_IFACE" ]; then
         done
     done
 fi
+# Имя phy радио (для lan-up: iw phy <name> interface add ...) — из sysfs STA-интерфейса.
+PHY_NAME="phy0"
+[ -r "/sys/class/net/$STA_IFACE/phy80211/name" ] && PHY_NAME="$(cat "/sys/class/net/$STA_IFACE/phy80211/name" 2>/dev/null || echo phy0)"
 log "[3/9] Интерфейсы: uplink=$UPLINK_IF (шлюз $UPSTREAM_GW), LAN=$LAN_IF, STA=$STA_IFACE, AP=$AP_IFACE"
 if [ "$LAN_IF" = "$UPLINK_IF" ]; then
     log "ВНИМАНИЕ: сетевой Ethernet-интерфейс один — LAN-адрес $LAN_IP будет добавлен вторым адресом на $UPLINK_IF (адрес аплинка не сбрасывается). Для полноценного роутера нужна вторая сетевая карта или WiFi-аплинк."
@@ -163,7 +168,7 @@ run sysctl --system
 write_file /usr/local/sbin/pc-router-lan-up.sh <<EOF
 #!/bin/sh
 # PC-router: виртуальный AP-интерфейс + адреса LAN (вызывается systemd-юнитом)
-iw phy phy0 interface add $AP_IFACE type __ap 2>/dev/null || true
+iw phy $PHY_NAME interface add $AP_IFACE type __ap 2>/dev/null || true
 ip link set $AP_IFACE up 2>/dev/null || true
 # Сбрасываем адреса LAN-интерфейса ТОЛЬКО если это не аплинк: иначе ПК потеряет интернет.
 [ "$LAN_IF" != "$UPLINK_IF" ] && ip addr flush dev $LAN_IF 2>/dev/null || true
@@ -251,7 +256,7 @@ write_file /etc/hostapd/pc-router.conf <<EOF
 interface=$AP_IFACE
 driver=nl80211
 ssid=$AP_SSID
-country_code=NL
+country_code=$WIFI_COUNTRY
 hw_mode=$HW_MODE
 channel=$CHANNEL
 ieee80211n=1
