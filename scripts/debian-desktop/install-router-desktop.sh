@@ -125,13 +125,22 @@ UPLINK_IF="$(ip route 2>/dev/null | awk '/^default/{print $5; exit}')"
 [ -n "$UPLINK_IF" ] || UPLINK_IF="eth0"
 UPSTREAM_GW="$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')"
 [ -n "$UPSTREAM_GW" ] || UPSTREAM_GW="192.168.0.1"
+# Ubuntu использует предсказуемые имена: enp*/eno*/ens* (PCI), enx* (USB), wl* (WiFi).
+# Старый поиск только по eth* такие интерфейсы не находил (LAN ошибочно попадал
+# на WiFi-аплинк wlo1). Ищем среди всех ethernet-имён, USB — последним.
 LAN_IF=""
-for n in /sys/class/net/eth*; do
+for n in /sys/class/net/enp* /sys/class/net/eno* /sys/class/net/ens* /sys/class/net/eth* /sys/class/net/enx*; do
     [ -e "$n" ] || continue
     b="$(basename "$n")"
     [ "$b" != "$UPLINK_IF" ] && LAN_IF="$b" && break
 done
 [ -n "$LAN_IF" ] || LAN_IF="$UPLINK_IF"
+# STA-интерфейс: на Ubuntu WiFi — wl* (wlo1/wlp0s20f3), а не wlan0.
+if [ ! -e "/sys/class/net/$STA_IFACE" ]; then
+    for n in /sys/class/net/wl*; do
+        [ -e "$n" ] && { STA_IFACE="$(basename "$n")"; break; }
+    done
+fi
 log "[3/9] Интерфейсы: uplink=$UPLINK_IF (шлюз $UPSTREAM_GW), LAN=$LAN_IF, STA=$STA_IFACE, AP=$AP_IFACE"
 if [ "$LAN_IF" = "$UPLINK_IF" ]; then
     log "ВНИМАНИЕ: сетевой Ethernet-интерфейс один — LAN-адрес $LAN_IP будет добавлен вторым адресом на $UPLINK_IF (адрес аплинка не сбрасывается). Для полноценного роутера нужна вторая сетевая карта или WiFi-аплинк."

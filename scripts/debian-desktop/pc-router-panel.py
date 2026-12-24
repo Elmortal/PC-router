@@ -23,7 +23,13 @@ from pathlib import Path
 
 STORAGE = os.environ.get("STORAGE_MOUNT", "/mnt/storage")
 WG_CONF = os.environ.get("PCR_WG_CONF_FILE", "/etc/wireguard/wg0.conf")
-STA_IFACE = os.environ.get("STA_IFACE", "wlan0")
+def _detect_sta():
+    for p in sorted(Path("/sys/class/net").glob("wl*")):
+        return p.name
+    return "wlan0"
+
+
+STA_IFACE = os.environ.get("STA_IFACE") or _detect_sta()
 AP_IFACE = os.environ.get("AP_IFACE", "wlanap0")
 
 
