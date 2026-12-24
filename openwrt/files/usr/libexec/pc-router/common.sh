@@ -210,3 +210,69 @@ pcr_ensure_container_running() {
     fi
     [ "$(pcr_container_state "$name")" = "running" ]
 }
+
+# --- Загрузка релизов с GitHub (общее для pc-router-update и pc-router-install-to-disk) ---
+pcr_http_get() {
+    # pcr_http_get URL OUTFILE
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL -o "$2" "$1"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$2" "$1"
+    else
+        echo "Нужен curl или wget для скачивания с GitHub" >&2
+        return 1
+    fi
+}
+
+pcr_http_get_stdout() {
+    # pcr_http_get_stdout URL
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: pc-router" "$1"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O - "$1"
+    else
+        echo "Нужен curl или wget" >&2
+        return 1
+    fi
+}
+
+pcr_verify_sha256() {
+    # pcr_verify_sha256 FILE SUMSFILE — 0 если строка для имени файла есть и совпала; 2 если строки нет
+    local file="$1" sums="$2" base expected actual
+    base="$(basename "$file")"
+    expected="$(awk -v f="$base" '$2==f || $2=="*"f {print $1; exit}' "$sums" 2>/dev/null || true)"
+    [ -n "$expected" ] || return 2
+    actual="$(sha256sum "$file" 2>/dev/null | awk '{print $1}')"
+    [ "$actual" = "$expected" ]
+}
+
+# pcr_github_latest_asset РЕПО PATTERN_JSON_FILTER
+# Запрашивает последний релиз, выставляет глобалы:
+#   PCR_REL_TAG, PCR_ASSET_NAME, PCR_ASSET_URL, PCR_ASSET_SIZE, PCR_SUMS_URL, PCR_REL_JSON
+# Возврат 1 при недоступности GitHub/отсутствии ассета (причина — в stderr).
+pcr_github_latest_asset() {
+    local repo="$1" pattern="$2"
+    command -v jq >/dev/null 2>&1 || { echo "Нужен jq: opkg install jq" >&2; return 1; }
+    case "$repo" in
+        */*) ;;
+        *) echo "Некорректный репозиторий обновлений: $repo (нужен owner/repo)" >&2; return 1 ;;
+    esac
+    PCR_REL_JSON="$(pcr_http_get_stdout "https://api.github.com/repos/$repo/releases/latest" 2>/dev/null || true)"
+    [ -n "$PCR_REL_JSON" ] || { echo "GitHub недоступен (нет интернета у роутера?)" >&2; return 1; }
+    PCR_REL_TAG="$(printf '%s' "$PCR_REL_JSON" | jq -r '.tag_name // empty')"
+    [ -n "$PCR_REL_TAG" ] || { echo "GitHub не вернул tag_name (релиз ещё не опубликован?)" >&2; return 1; }
+    PCR_ASSET_NAME="$(printf '%s' "$PCR_REL_JSON" | jq -r --arg p "$pattern" '.assets[] | select(.name | contains($p)) | .name' | head -n1)"
+    PCR_ASSET_URL="$(printf '%s' "$PCR_REL_JSON" | jq -r --arg p "$pattern" '.assets[] | select(.name | contains($p)) | .browser_download_url' | head -n1)"
+    PCR_ASSET_SIZE="$(printf '%s' "$PCR_REL_JSON" | jq -r --arg p "$pattern" '.assets[] | select(.name | contains($p)) | .size' | head -n1)"
+    PCR_SUMS_URL="$(printf '%s' "$PCR_REL_JSON" | jq -r '.assets[] | select(.name=="sha256sums.txt") | .browser_download_url' | head -n1)"
+    if [ -z "$PCR_ASSET_NAME" ] || [ -z "$PCR_ASSET_URL" ]; then
+        echo "В релизе $PCR_REL_TAG нет образа *$pattern*. Доступные ассеты:" >&2
+        printf '%s' "$PCR_REL_JSON" | jq -r '.assets[].name' >&2 2>/dev/null || true
+        return 1
+    fi
+    if [ -z "$PCR_SUMS_URL" ]; then
+        echo "В релизе $PCR_REL_TAG нет sha256sums.txt — отказываюсь качать без проверки целостности." >&2
+        return 1
+    fi
+    return 0
+}
