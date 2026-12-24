@@ -261,6 +261,8 @@ sudo AP_SSID=PC-Router AP_PASSWORD=... UPLINK_SSID=MainRouter UPLINK_PASSWORD=..
 ```
 
 Подробно, с честными ограничениями: [docs/DESKTOP.md](docs/DESKTOP.md).
+Пошаговая проба «с нуля» на Ubuntu (в VirtualBox или на реальный ПК):
+[docs/TRY_UBUNTU.md](docs/TRY_UBUNTU.md).
 Основной OpenWrt-профиль (обновления с GitHub, полная замена Windows) от
 этого не меняется.
 

@@ -777,5 +777,18 @@ class TestTailscaleConsistency(unittest.TestCase):
         self.assertIn("ENABLE_TAILSCALE=1", doc)
 
 
+
+class TestTryUbuntuGuide(unittest.TestCase):
+    def test_guide_exists_and_linked(self):
+        guide = ROOT / "docs/TRY_UBUNTU.md"
+        self.assertTrue(guide.is_file(), "нет docs/TRY_UBUNTU.md")
+        text = guide.read_text()
+        for needle in ("install-router-desktop.sh", "--dry-run", "VirtualBox",
+                       "192.168.5.1", "Alt+F4"):
+            self.assertIn(needle, text)
+        self.assertIn("TRY_UBUNTU.md", (ROOT / "README.md").read_text())
+        self.assertIn("TRY_UBUNTU.md", (ROOT / "docs/DESKTOP.md").read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
