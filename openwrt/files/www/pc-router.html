@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PC-router — панель управления</title>
+<style>
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f1419;color:#dbe4ee;margin:0;padding:20px}
+  h1{font-size:22px;margin:0 0 4px}
+  .sub{color:#8fa3b8;margin-bottom:18px}
+  .grid{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:18px}
+  .card{background:#1a222d;border:1px solid #2b3948;border-radius:10px;padding:16px;min-width:210px;flex:1}
+  .card a{color:#6cb3ff;text-decoration:none;font-weight:600;font-size:17px}
+  .card a:hover{text-decoration:underline}
+  .card p{color:#8fa3b8;font-size:13px;margin:6px 0 0}
+  pre{background:#0b0f14;border:1px solid #2b3948;border-radius:10px;padding:14px;overflow:auto;font-size:13px;white-space:pre-wrap}
+  button{background:#21835f;border:0;color:#fff;border-radius:6px;padding:8px 14px;cursor:pointer}
+</style>
+</head>
+<body>
+  <h1>PC-router</h1>
+  <div class="sub">OpenWrt-роутер: WiFi + Ethernet, внешнее хранилище, Home Assistant</div>
+
+  <div class="grid">
+    <div class="card">
+      <a id="link-luci" href="/">LuCI (OpenWrt)</a>
+      <p>Сеть, WiFi, firewall, пакеты, выполнить команду</p>
+    </div>
+    <div class="card">
+      <a id="link-ha" href="#" target="_blank" rel="noopener">Home Assistant</a>
+      <p>Умный дом. Первый вход создаёт аккаунт администратора</p>
+    </div>
+    <div class="card">
+      <a id="link-files" href="#" target="_blank" rel="noopener">Файлы (File Browser)</a>
+      <p>Управление внешним диском через веб, порт 8082</p>
+    </div>
+    <div class="card">
+      <span style="font-weight:600;color:#6cb3ff">Samba-шаринг</span>
+      <p id="smb-path">\\ … \storage — сетевой диск с этого ПК</p>
+    </div>
+  </div>
+
+  <p><button id="btn-refresh" type="button">Обновить статус</button></p>
+  <pre id="status">Загрузка статуса…</pre>
+
+<script>
+(function(){
+  var host = window.location.hostname;
+  function setLink(id, url){ var el=document.getElementById(id); if(el) el.href=url; }
+  setLink('link-ha', 'http://' + host + ':8123');
+  setLink('link-files', 'http://' + host + ':8082');
+  document.getElementById('smb-path').textContent = '\\\\' + host + '\\storage';
+
+  function loadStatus(){
+    var pre = document.getElementById('status');
+    pre.textContent = 'Загрузка…';
+    fetch('/cgi-bin/pc-router-status.cgi', {cache:'no-store'})
+      .then(function(r){ return r.text(); })
+      .then(function(t){ pre.textContent = t; })
+      .catch(function(e){ pre.textContent = 'Не удалось загрузить статус: ' + e; });
+  }
+  document.getElementById('btn-refresh').addEventListener('click', loadStatus);
+  loadStatus();
+})();
+</script>
+</body>
+</html>

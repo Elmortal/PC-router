@@ -1,0 +1,187 @@
+#!/bin/sh
+# PC-router: первый запуск OpenWrt (выполняется один раз, затем удаляется системой).
+# Настраивает: пароль root, пользователя Samba, автоопределение Ethernet/диапазона
+# WiFi, fstab для внешних дисков. Статичные сетевые/WiFi конфиги уже в образе
+# (их генерирует tools/generate_config.py при сборке).
+. /usr/libexec/pc-router/common.sh
+pcr_load_env
+pcr_load_secrets
+PCR_VERBOSE=1
+
+# --- 0. Права на секреты ------------------------------------------------------
+[ -f /etc/pc-router/secrets.env ] && chmod 600 /etc/pc-router/secrets.env 2>/dev/null || true
+mkdir -p /etc/pc-router/backup 2>/dev/null || true
+
+# --- 1. Пароль root ------------------------------------------------------------
+if [ -n "${ROOT_PASSWORD:-}" ]; then
+    echo "root:${ROOT_PASSWORD}" | chpasswd 2>/dev/null || pcr_log "chpasswd недоступен — задайте пароль root в LuCI"
+    pcr_log "Пароль root установлен из secrets.env"
+else
+    pcr_log "ROOT_PASSWORD не задан: пароль root пуст до первого входа — обязательно задайте его!"
+fi
+
+# --- 2. Пользователь хранилища и Samba ----------------------------------------
+pcr_ensure_storage_user
+pcr_ensure_dirs
+if pcr_is_enabled ENABLE_SAMBA && [ -n "${SAMBA_USER:-storage}" ] && [ -n "${SAMBA_PASSWORD:-}" ]; then
+    if command -v smbpasswd >/dev/null 2>&1; then
+        printf '%s\n%s\n' "$SAMBA_PASSWORD" "$SAMBA_PASSWORD" | smbpasswd -s -a "${SAMBA_USER:-storage}" >/dev/null 2>&1 \
+            || pcr_log "smbpasswd: не удалось создать пользователя Samba (гостевой доступ по конфигу)"
+    fi
+fi
+
+# --- 3. Ethernet: если в конфиге порт, которого нет, а реальный один — чиним --
+fix_eth_port() {
+    # fix_eth_port ТЕКУЩИЙ_ПОРТ_В_КОНФИГЕ
+    local want="$1"
+    [ -d "/sys/class/net/$want" ] && return 0
+    local count=0 found="" n
+    for n in /sys/class/net/*; do
+        [ -e "$n/phy80211" ] && continue   # пропускаем WiFi
+        n="$(basename "$n")"
+        [ "$n" = "lo" ] && continue
+        count=$((count + 1)); found="$n"
+    done
+    # Чиним только однозначный случай: порт отсутствует и Ethernet ровно один.
+    if [ "$count" = "1" ] && [ -n "$want" ]; then
+        pcr_log "Ethernet '$want' не найден, в системе один порт '$found' — исправляю конфиг сети"
+        sed -i "s/list ports '$want'/list ports '$found'/" /etc/config/network 2>/dev/null || true
+        sed -i "s/option device '$want'/option device '$found'/" /etc/config/network 2>/dev/null || true
+    fi
+}
+[ -n "${ETH_LAN:-}" ] && fix_eth_port "$ETH_LAN"
+# ETH_WAN существует только в wired-режиме с двумя портами: сюда его насильно не подменяем,
+# только предупреждаем, если указанного порта нет.
+if [ -n "${ETH_WAN:-}" ] && [ ! -d "/sys/class/net/$ETH_WAN" ]; then
+    pcr_log "ETH_WAN '$ETH_WAN' не найден на этом ПК — проверьте режим wired и имена портов (detect-hardware)"
+fi
+
+# --- 3b. Веб-панель: CGI для /cgi-bin/pc-router-status.cgi в uhttpd ----------
+if uci -q get uhttpd.main >/dev/null 2>&1; then
+    uci -q set uhttpd.main.cgi_prefix='/cgi-bin' 2>/dev/null || true
+    # add_list не обязан быть идемпотентным на всех версиях — проверяем наличие
+    if ! uci -q show uhttpd.main.interpreter 2>/dev/null | grep -q "cgi=/bin/sh"; then
+        uci add_list uhttpd.main.interpreter='.cgi=/bin/sh' 2>/dev/null || true
+    fi
+    uci commit uhttpd 2>/dev/null || true
+fi
+
+# --- 4. WiFi: радио AP без 5 ГГц -> откат на 2.4 ГГц ---------------------------
+ap_radio="${WIFI_RADIO_FOR_AP:-radio0}"
+ap_phy="phy${ap_radio#radio}"
+# radio1 может отсутствовать; проверяем только существующие phy.
+if [ -d "/sys/class/ieee80211/$ap_phy" ] && command -v iw >/dev/null 2>&1; then
+    if ! iw phy "$ap_phy" info 2>/dev/null | grep -q "5180 MHz"; then
+        cur_band="$(uci -q get wireless.${ap_radio}.band || true)"
+        if [ "$cur_band" = "5g" ]; then
+            pcr_log "$ap_phy не поддерживает 5 ГГц — переключаю AP на 2.4 ГГц (канал 6, HT40)"
+            uci set wireless.${ap_radio}.band='2g'
+            uci set wireless.${ap_radio}.channel='6'
+            uci set wireless.${ap_radio}.htmode='HT40'
+            uci commit wireless
+        fi
+    fi
+fi
+
+# --- 5. fstab: внешние диски (не системный диск OpenWrt) -----------------------
+gen_fstab() {
+    # Системный диск: родитель блочного устройства корня (/dev/sda2 -> sda, mmcblk0p2 -> mmcblk0)
+    local root_src root_disk=""
+    root_src="$(awk '$2=="/"{print $1}' /proc/mounts 2>/dev/null | head -n1)"
+    local root_base
+    root_base="$(basename "$root_src" 2>/dev/null || true)"
+    if [ -n "$root_base" ] && [ -d "/sys/class/block/$root_base" ]; then
+        if [ -f "/sys/class/block/$root_base/../uevent" ] || [ -e "/sys/class/block/$root_base/device" ]; then
+            local pk
+            pk="$(cat "/sys/class/block/$root_base/../uevent" 2>/dev/null | sed -n 's/^DRIVER=//p' | head -n1)"
+            # Надёжный способ для партиций: PKNAME через sysfs родителя партиции.
+            root_disk="$(basename "$(dirname "$(readlink -f "/sys/class/block/$root_base" 2>/dev/null || echo /sys/class/block/$root_base)")" 2>/dev/null || true)"
+            [ "$root_disk" = "block" ] && root_disk=""
+            [ -z "$root_disk" ] && root_disk="$(printf '%s' "$root_base" | sed -E 's/p?[0-9]+$//')"
+            [ -z "$pk" ] || true
+        fi
+    fi
+    pcr_log "fstab: системный диск определён как '${root_disk:-неизвестен}' (корень: $root_src)"
+
+    # Кандидаты: партиции с ФС, не принадлежащие системному диску.
+    # Сначала соберём список device=size(fstype), отсортируем по размеру для auto.
+    local tmp="/tmp/pc-router-fstab.$$"
+    : > "$tmp"
+    local part dev blk_info uuid label fstype size parent
+    for part in /sys/class/block/*; do
+        [ -e "$part/partition" ] || continue        # только партиции
+        part="$(basename "$part")"
+        case "$part" in loop*|ram*) continue ;; esac
+        parent="$(basename "$(dirname "$(readlink -f "/sys/class/block/$part" 2>/dev/null || echo "/sys/class/block/$part")")" 2>/dev/null || true)"
+        [ -n "$root_disk" ] && [ "$parent" = "$root_disk" ] && continue
+        dev="/dev/$part"
+        blk_info="$(blkid -o export "$dev" 2>/dev/null || true)"
+        [ -z "$blk_info" ] && continue
+        uuid="$(printf '%s\n' "$blk_info" | sed -n 's/^UUID=//p' | head -n1)"
+        fstype="$(printf '%s\n' "$blk_info" | sed -n 's/^TYPE=//p' | head -n1)"
+        label="$(printf '%s\n' "$blk_info" | sed -n 's/^LABEL=//p' | head -n1)"
+        case "$fstype" in ext2|ext3|ext4|vfat|exfat|ntfs|ntfs3|hfsplus|btrfs|xfs|f2fs) ;; *) continue ;; esac
+        [ -n "$uuid" ] || continue
+        size="$(cat "/sys/class/block/$part/size" 2>/dev/null || echo 0)"
+        printf '%s|%s|%s|%s|%s\n' "$size" "$dev" "$uuid" "$fstype" "$label" >> "$tmp"
+    done
+
+    # Очистить старые монты fstab и записать новые
+    while uci -q delete fstab.@mount[0] >/dev/null 2>&1; do :; done
+
+    local main_target="${STORAGE_MOUNT:-/mnt/storage}"
+    local want_dev="${STORAGE_DEVICE:-auto}"
+    local main_assigned=0 line fsize fdev fuuid ffstype flabel target
+    # Сортировка по размеру по убыванию (size в секторах 512B) — для режима auto.
+    sort -t'|' -k1,1nr "$tmp" 2>/dev/null | while IFS='|' read -r fsize fdev fuuid ffstype flabel; do
+        [ -n "$fdev" ] || continue
+        target=""
+        if [ "$main_assigned" = "0" ]; then
+            if [ "$want_dev" = "auto" ]; then
+                target="$main_target"; main_assigned=1
+            elif [ "$want_dev" = "$fdev" ] || [ "$want_dev" = "UUID=$fuuid" ]; then
+                target="$main_target"; main_assigned=1
+            fi
+        fi
+        if [ -z "$target" ]; then
+            if [ -n "$flabel" ]; then
+                target="/mnt/$(printf '%s' "$flabel" | tr -cd 'a-zA-Z0-9_-')"
+            else
+                target="/mnt/$(basename "$fdev")"
+            fi
+            [ "$target" = "/mnt/" ] && target="/mnt/$(basename "$fdev")"
+        fi
+        mkdir -p "$target"
+        uci add fstab mount >/dev/null 2>&1
+        # Имя секции fstab по индексу: добавляем в конец через @mount[-1]
+        uci set fstab.@mount[-1].device="UUID=$fuuid"
+        uci set fstab.@mount[-1].target="$target"
+        uci set fstab.@mount[-1].fstype="$ffstype"
+        uci set fstab.@mount[-1].options='rw,noatime'
+        uci set fstab.@mount[-1].enabled='1'
+        pcr_log "fstab: $fdev (UUID=$fuuid, $ffstype) -> $target"
+    done
+    rm -f "$tmp" 2>/dev/null || true
+    uci commit fstab
+    if [ "$(uci -q get fstab.@mount[0].target 2>/dev/null || true)" = "" ]; then
+        pcr_log "fstab: внешние диски не найдены — хранилище работает на внутреннем fallback $PCR_FALLBACK_STORAGE"
+    fi
+}
+gen_fstab
+
+# --- 6. Включить службы ---------------------------------------------------------
+[ -x /etc/init.d/dockerd ] && (pcr_is_enabled ENABLE_FILEBROWSER || pcr_is_enabled ENABLE_HOMEASSISTANT || pcr_is_enabled ENABLE_ZIGBEE2MQTT) \
+    && /etc/init.d/dockerd enable 2>/dev/null || true
+[ -x /etc/init.d/samba4 ] && pcr_is_enabled ENABLE_SAMBA && /etc/init.d/samba4 enable 2>/dev/null || true
+[ -x /etc/init.d/nfsd ] && pcr_is_enabled ENABLE_NFS && /etc/init.d/nfsd enable 2>/dev/null || true
+[ -x /etc/init.d/minidlna ] && pcr_is_enabled ENABLE_DLNA && /etc/init.d/minidlna enable 2>/dev/null || true
+[ -x /etc/init.d/avahi-daemon ] && pcr_is_enabled ENABLE_HOMEASSISTANT && /etc/init.d/avahi-daemon enable 2>/dev/null || true
+[ -x /etc/init.d/pc-router-storage ] && /etc/init.d/pc-router-storage enable 2>/dev/null || true
+[ -x /etc/init.d/homeassistant ] && (pcr_is_enabled ENABLE_HOMEASSISTANT || pcr_is_enabled ENABLE_FILEBROWSER || pcr_is_enabled ENABLE_ZIGBEE2MQTT) \
+    && /etc/init.d/homeassistant enable 2>/dev/null || true
+
+# Применить fstab сразу (block mount смонтирует устройства без перезагрузки)
+command -v block >/dev/null 2>&1 && block mount >/dev/null 2>&1 || true
+
+pcr_log "PC-router: первый запуск завершён (режим=$PC_ROUTER_MODE, LAN=${LAN_IP:-?})"
+exit 0

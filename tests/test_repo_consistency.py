@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""Сквозные тесты репозитория: синтаксис скриптов, dry-run установщиков,
+консистентность docker-образов между compose и OpenWrt-сервисами, YAML.
+
+Запуск: python3 -m unittest discover -s tests -v
+(PyYAML необязателен: YAML-тесты пропускаются без него; в CI он ставится.)
+"""
+import gzip
+import json
+import os
+import stat
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RUN_TIMEOUT = 120
+
+
+def run(cmd, cwd=ROOT, env=None, timeout=RUN_TIMEOUT):
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    return subprocess.run(cmd, cwd=str(cwd), env=e, capture_output=True, text=True, timeout=timeout)
+
+
+def read(rel):
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+class TestShellSyntax(unittest.TestCase):
+    def test_all_host_scripts_bash_n(self):
+        scripts = [ROOT / "install.sh"] + sorted((ROOT / "scripts").glob("*.sh"))
+        self.assertTrue(scripts)
+        for s in scripts:
+            r = run(["bash", "-n", str(s)])
+            self.assertEqual(r.returncode, 0, f"bash -n {s.name}: {r.stderr}")
+
+    def test_openwrt_scripts_sh_n(self):
+        candidates = (
+            list((ROOT / "openwrt/files/usr/libexec/pc-router").glob("*.sh"))
+            + list((ROOT / "openwrt/files/usr/sbin").glob("*"))
+            + list((ROOT / "openwrt/files/etc/init.d").glob("*"))
+            + [ROOT / "openwrt/files/etc/uci-defaults/99-pc-router",
+               ROOT / "openwrt/files/etc/hotplug.d/block/99-pc-router-storage",
+               ROOT / "openwrt/files/etc/firewall.pc-router",
+               ROOT / "openwrt/files/usr/lib/cgi-bin/pc-router-status.cgi"]
+        )
+        for s in candidates:
+            if s.is_dir():
+                continue
+            r = run(["sh", "-n", str(s)])
+            self.assertEqual(r.returncode, 0, f"sh -n {s}: {r.stderr}")
+
+    def test_scripts_executable(self):
+        for rel in ["install.sh", "scripts/build-openwrt-image.sh", "scripts/write-image.sh",
+                    "scripts/qemu-test.sh", "scripts/detect-hardware.sh", "scripts/setup-wizard.sh",
+                    "tools/generate_config.py",
+                    "openwrt/files/etc/init.d/homeassistant",
+                    "openwrt/files/etc/init.d/pc-router-storage",
+                    "openwrt/files/usr/sbin/pc-router-status"]:
+            mode = os.stat(ROOT / rel).st_mode
+            self.assertTrue(mode & stat.S_IXUSR, f"{rel} не исполняемый")
+
+
+class TestDetectHardware(unittest.TestCase):
+    def test_json_output_valid(self):
+        r = run(["bash", "scripts/detect-hardware.sh", "--json"])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        for key in ("interfaces", "ethernet", "radios", "disks", "suggested_config"):
+            self.assertIn(key, data)
+        self.assertIn("ETH_LAN", data["suggested_config"])
+
+
+class TestWizardAndBuildDryRun(unittest.TestCase):
+    def test_wizard_noninteractive_and_generator(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = Path(td) / "config.env"
+            sec = Path(td) / "config.secrets.env"
+            env = {
+                "UPLINK_SSID": "MainRouter", "UPLINK_PASSWORD": "mainpassword123",
+                "AP_PASSWORD": "pcrouterpass123", "ROOT_PASSWORD": "rootpassword123",
+                "SAMBA_PASSWORD": "sambapass123", "FILEBROWSER_ADMIN_PASSWORD": "fbpassword123",
+            }
+            r = run(["bash", "scripts/setup-wizard.sh", "--yes", "--config", str(cfg), "--secrets", str(sec)], env=env)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue(cfg.exists())
+            self.assertEqual(oct(os.stat(sec).st_mode)[-3:], "600")
+            self.assertNotIn("mainpassword123", cfg.read_text())
+            self.assertIn("mainpassword123", sec.read_text())
+            # build dry-run по этому конфигу собирает overlay
+            out = Path(td) / "out"
+            work = Path(td) / "work"
+            r2 = run(["bash", "scripts/build-openwrt-image.sh", "--dry-run",
+                      "--config", str(cfg), "--secrets", str(sec),
+                      "--out", str(out), "--workdir", str(work)])
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            overlay = work / "rootfs-overlay"
+            self.assertTrue((overlay / "etc/config/wireless").exists())
+            self.assertTrue((overlay / "etc/config/network").exists())
+            self.assertTrue((overlay / "usr/sbin/pc-router-status").exists())
+            ha = (overlay / "etc/pc-router/homeassistant-configuration.yaml").read_text()
+            self.assertIn("Europe/Amsterdam", ha)
+            self.assertNotIn("__TIME_ZONE__", ha)
+            secrets_mode = oct(os.stat(overlay / "etc/pc-router/secrets.env").st_mode)[-3:]
+            self.assertEqual(secrets_mode, "600")
+
+
+class TestWriteImageDryRun(unittest.TestCase):
+    def test_dry_run_prints_dd_and_refuses_missing_image(self):
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / "x.img.gz"
+            with gzip.open(img, "wb") as f:
+                f.write(b"fake-image")
+            r = run(["bash", "scripts/write-image.sh", "--image", str(img), "--device", "/dev/null", "--dry-run"])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("dd of=/dev/null", r.stdout)
+            r2 = run(["bash", "scripts/write-image.sh", "--image", str(Path(td) / "nope.img.gz"),
+                      "--device", "/dev/null", "--dry-run"])
+            self.assertNotEqual(r2.returncode, 0)
+
+
+class TestQemuPreflight(unittest.TestCase):
+    def test_preflight_reports_qemu_presence(self):
+        r = run(["bash", "scripts/qemu-test.sh", "--preflight"])
+        out = r.stdout + r.stderr
+        self.assertIn("qemu", out.lower())
+        import shutil
+        if shutil.which("qemu-system-x86_64"):
+            self.assertEqual(r.returncode, 0, out)
+        else:
+            self.assertEqual(r.returncode, 3, out)
+
+
+class TestDebianDryRun(unittest.TestCase):
+    def test_generates_units_with_images(self):
+        with tempfile.TemporaryDirectory() as td:
+            # OUT_DIR скрипта фиксирован (build/debian-services в репо) — проверяем там,
+            # но запускаем с подставным storage path.
+            r = run(["bash", "scripts/install-debian-services.sh", "--dry-run",
+                     "--storage", "/data/pc-router", "--enable-zigbee"])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            units = ROOT / "build/debian-services"
+            ha = (units / "pc-router-homeassistant.service").read_text()
+            self.assertIn("ghcr.io/home-assistant/home-assistant:stable", ha)
+            self.assertIn("/data/pc-router/homeassistant/config:/config", ha)
+            fb = (units / "pc-router-filebrowser.service").read_text()
+            self.assertIn("8082:80", fb)
+            self.assertIn("filebrowser/filebrowser:latest", fb)
+            self.assertTrue((units / "pc-router-zigbee2mqtt.service").exists())
+
+
+class TestDockerConsistency(unittest.TestCase):
+    IMAGES = [
+        "ghcr.io/home-assistant/home-assistant:stable",
+        "filebrowser/filebrowser:latest",
+        "eclipse-mosquitto:2",
+        "koenkk/zigbee2mqtt:latest",
+    ]
+
+    def test_images_in_compose_services_and_debian(self):
+        compose = read("docker-compose.yml")
+        services = read("openwrt/files/usr/libexec/pc-router/services.sh") + read("openwrt/files/usr/libexec/pc-router/common.sh")
+        debian = read("scripts/install-debian-services.sh")
+        for img in self.IMAGES:
+            self.assertIn(img, compose, f"{img} нет в docker-compose.yml")
+            self.assertIn(img, services, f"{img} нет в OpenWrt services")
+            self.assertIn(img, debian, f"{img} нет в debian installer")
+
+    def test_ports_consistent(self):
+        compose = read("docker-compose.yml")
+        services = read("openwrt/files/usr/libexec/pc-router/services.sh")
+        self.assertIn("8082:80", compose)
+        self.assertIn("8082:80", services)
+        self.assertIn("--network host", services)  # HA на 8123 хоста определён этим
+
+    def test_yaml_files_parse(self):
+        try:
+            import yaml  # noqa
+        except ImportError:
+            self.skipTest("PyYAML не установлен (в CI ставится)")
+        for rel in ["docker-compose.yml", "homeassistant/configuration.yaml"]:
+            data = yaml.safe_load((ROOT / rel).read_text(encoding="utf-8"))
+            self.assertIsInstance(data, dict, rel)
+        ha = yaml.safe_load((ROOT / "homeassistant/configuration.yaml").read_text(encoding="utf-8"))
+        self.assertIn("homeassistant", ha)
+        self.assertIn("recorder", ha)
+        compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
+        self.assertIn("homeassistant", compose["services"])
+        self.assertIn("filebrowser", compose["services"])
+
+
+class TestOverlayAndDocs(unittest.TestCase):
+    def test_procd_services(self):
+        ha_init = read("openwrt/files/etc/init.d/homeassistant")
+        self.assertIn("START=99", ha_init)
+        self.assertIn("USE_PROCD=1", ha_init)
+        self.assertIn("services.sh apply", ha_init)
+        st_init = read("openwrt/files/etc/init.d/pc-router-storage")
+        self.assertIn("START=40", st_init)
+
+    def test_dashboard_links(self):
+        html = read("openwrt/files/www/pc-router.html")
+        self.assertIn("8123", html)
+        self.assertIn("8082", html)
+        self.assertIn("pc-router-status.cgi", html)
+
+    def test_gitignore_protects_secrets(self):
+        gi = read(".gitignore")
+        self.assertIn("config.secrets.env", gi)
+        self.assertIn("config.env", gi)
+        self.assertFalse((ROOT / "config.secrets.env").exists(),
+                         "config.secrets.env не должен лежать в репозитории")
+
+    def test_readme_key_sections(self):
+        readme = read("README.md")
+        for needle in ["OpenWrt", "Home Assistant", "setup-wizard", "build-openwrt-image",
+                       "write-image", "192.168.5.1", "qemu-test"]:
+            self.assertIn(needle, readme, f"В README нет раздела/упоминания: {needle}")
+
+
+class TestOnDeviceServicesSimulation(unittest.TestCase):
+    """Симуляция on-device services.sh: docker/uci/id подменены стабами,
+    скрипт должен создать контейнеры HA+FileBrowser и засеять конфигурацию."""
+
+    def test_services_apply_with_stub_docker(self):
+        import shutil
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            sim_root = td / "root"
+            lib = sim_root / "usr/libexec/pc-router"
+            shutil.copytree(ROOT / "openwrt/files/usr/libexec/pc-router", lib)
+            etc_pcr = sim_root / "etc/pc-router"
+            etc_pcr.mkdir(parents=True)
+            # Перенаправить абсолютные пути копии на временный корень симуляции
+            for f in lib.glob("*.sh"):
+                txt = f.read_text(encoding="utf-8")
+                txt = txt.replace("/usr/libexec/pc-router", str(lib))
+                txt = txt.replace("/etc/pc-router", str(etc_pcr))
+                txt = txt.replace("/opt/pc-router", str(sim_root / "opt/pc-router"))
+                f.write_text(txt, encoding="utf-8")
+            # pc-router.env / secrets.env как после генератора OpenWrt
+            (etc_pcr / "pc-router.env").write_text(
+                f"TIME_ZONE='Europe/Amsterdam'\nLAN_IP='192.168.5.1'\n"
+                f"STORAGE_MOUNT='{td}/mnt/storage'\n"
+                "ENABLE_HOMEASSISTANT='1'\nENABLE_FILEBROWSER='1'\nENABLE_ZIGBEE2MQTT='0'\n"
+                "PC_ROUTER_MODE='routed'\n", encoding="utf-8")
+            (etc_pcr / "secrets.env").write_text(
+                "FILEBROWSER_ADMIN_USER='admin'\nFILEBROWSER_ADMIN_PASSWORD='fbpassword123'\n",
+                encoding="utf-8")
+            (etc_pcr / "homeassistant-configuration.yaml").write_text(
+                read("homeassistant/configuration.yaml"), encoding="utf-8")
+
+            stub_bin = td / "bin"; stub_bin.mkdir()
+            state = td / "state"; state.mkdir()
+            stubs = {
+                "docker": """#!/bin/sh
+mkdir -p "$SIM_STATE/containers"
+case "$1" in
+  info) exit 0 ;;
+  image) exit 0 ;;
+  inspect)
+    for last; do :; done
+    if [ -f "$SIM_STATE/containers/$last" ]; then cat "$SIM_STATE/containers/$last"; exit 0; fi
+    echo "Error: No such object: $last" >&2; exit 1 ;;
+  run)
+    echo "run $*" >> "$SIM_STATE/docker.log"
+    prev=""; name=""
+    for a in "$@"; do [ "$prev" = "--name" ] && name="$a"; prev="$a"; done
+    [ -n "$name" ] && echo running > "$SIM_STATE/containers/$name"
+    exit 0 ;;
+  start) for last; do :; done; echo running > "$SIM_STATE/containers/$last"; exit 0 ;;
+  exec) echo "exec $*" >> "$SIM_STATE/docker.log"; exit 0 ;;
+  pull) echo "pull $*" >> "$SIM_STATE/docker.log"; exit 0 ;;
+  *) exit 0 ;;
+esac
+""",
+                "uci": """#!/bin/sh
+case "$*" in *network.lan.ipaddr*) echo 192.168.5.1 ;; esac
+exit 0
+""",
+                "logger": "#!/bin/sh\nexit 0\n",
+                "adduser": '#!/bin/sh\ntouch "$SIM_STATE/user_storage"\nexit 0\n',
+                "id": """#!/bin/sh
+if [ "${1:-}" = "storage" ] && [ -f "$SIM_STATE/user_storage" ]; then echo "uid=1000(storage) gid=1000(storage)"; exit 0; fi
+exit 1
+""",
+            }
+            for name, content in stubs.items():
+                fp = stub_bin / name
+                fp.write_text(content.replace("\n", "\n") if name == "logger" else content, encoding="utf-8")
+                fp.chmod(0o755)
+
+            env = {"PATH": f"{stub_bin}:/usr/bin:/bin", "SIM_STATE": str(state)}
+            r = run(["sh", str(lib / "services.sh"), "apply"], env=env, timeout=90)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            log = (state / "docker.log").read_text(encoding="utf-8")
+            self.assertIn("--name homeassistant", log)
+            self.assertIn("ghcr.io/home-assistant/home-assistant:stable", log)
+            self.assertIn("--name filebrowser", log)
+            self.assertIn("8082:80", log)
+            self.assertIn("users add admin", log)
+            # HA-конфиг засеян во fallback (диск не смонтирован) с заменённым TZ
+            seeded = sim_root / "opt/pc-router/storage/homeassistant/config/configuration.yaml"
+            self.assertTrue(seeded.exists(), f"нет seeded конфига: {seeded}")
+            content = seeded.read_text(encoding="utf-8")
+            self.assertIn("Europe/Amsterdam", content)
+            self.assertNotIn("__TIME_ZONE__", content)
+            # volume контейнера HA указывает именно в эту папку
+            self.assertIn(f"{seeded.parent}:/config", log)
+
+
+
+if __name__ == "__main__":
+    unittest.main()

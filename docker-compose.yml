@@ -1,0 +1,83 @@
+# PC-router: Docker-сервисы (Home Assistant, хранилище, умный дом).
+#
+# Использование на обычном Linux (Debian/Ubuntu) или в QEMU/VM:
+#   STORAGE_PATH=/mnt/storage docker compose up -d
+#   STORAGE_PATH=/mnt/storage docker compose --profile smart-home up -d   # +MQTT/Zigbee2MQTT
+#
+# На OpenWrt те же контейнеры поднимает /usr/libexec/pc-router/services.sh
+# (docker run с теми же именами/образами/портами) — это надёжнее для procd.
+# Названия образов и портов сверяются автотестами с обеими реализациями.
+name: pc-router
+
+x-ha-common: &ha-common
+  image: ghcr.io/home-assistant/home-assistant:stable
+  restart: unless-stopped
+  network_mode: host
+  privileged: true
+  hostname: pc-router
+  environment:
+    - TZ=${TIME_ZONE:-Europe/Amsterdam}
+  volumes:
+    - ${STORAGE_PATH:-/mnt/storage}/homeassistant/config:/config
+    - /run/dbus:/run/dbus:ro
+    - /etc/localtime:/etc/localtime:ro
+
+services:
+  homeassistant:
+    <<: *ha-common
+
+  filebrowser:
+    image: filebrowser/filebrowser:latest
+    container_name: filebrowser
+    restart: unless-stopped
+    ports:
+      - "8082:80"
+    environment:
+      - FB_DATABASE=/srv/filebrowser/data/filebrowser.db
+    volumes:
+      - ${STORAGE_PATH:-/mnt/storage}:/srv
+
+  # ── Профиль smart-home: MQTT-брокер + Zigbee2MQTT ──────────────────────────
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto
+    restart: unless-stopped
+    network_mode: host
+    profiles: ["smart-home"]
+    volumes:
+      - ${STORAGE_PATH:-/mnt/storage}/zigbee2mqtt/mqtt/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ${STORAGE_PATH:-/mnt/storage}/zigbee2mqtt/mqtt/data:/mosquitto/data
+
+  zigbee2mqtt:
+    image: koenkk/zigbee2mqtt:latest
+    container_name: zigbee2mqtt
+    restart: unless-stopped
+    network_mode: host
+    privileged: true
+    profiles: ["smart-home"]
+    environment:
+      - TZ=${TIME_ZONE:-Europe/Amsterdam}
+    volumes:
+      - ${STORAGE_PATH:-/mnt/storage}/zigbee2mqtt/data:/app/data
+    depends_on:
+      - mosquitto
+
+  # ── Профиль ha-db: MariaDB для recorder (опционально) ─────────────────────
+  # Включение: docker compose --profile ha-db up -d, затем в configuration.yaml
+  # HA добавить: recorder: db_url: mysql+pymysql://homeassistant:ПАРОЛЬ@mariadb:3306/homeassistant
+  # docker compose service DNS-имя внутри host-network не работает — используйте
+  # адрес хоста. Подробности: docs/HOMEASSISTANT.md
+  mariadb:
+    image: mariadb:11
+    container_name: mariadb
+    restart: unless-stopped
+    profiles: ["ha-db"]
+    environment:
+      - MARIADB_DATABASE=homeassistant
+      - MARIADB_USER=homeassistant
+      - MARIADB_PASSWORD=${HA_DB_PASSWORD:-change-me-please}
+      - MARIADB_ROOT_PASSWORD=${HA_DB_ROOT_PASSWORD:-change-me-root}
+    volumes:
+      - ${STORAGE_PATH:-/mnt/storage}/mariadb/data:/var/lib/mysql
+    ports:
+      - "3306:3306"

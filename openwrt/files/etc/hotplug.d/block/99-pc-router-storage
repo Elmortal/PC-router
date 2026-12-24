@@ -1,0 +1,28 @@
+#!/bin/sh
+# PC-router: горячее подключение внешнего диска.
+# Срабатывает при add/remove блочных устройств: применяет fstab, готовит
+# каталоги, перезапускает шаринг и (если монтирование появилось) — сервисы.
+[ "${ACTION:-}" = "add" ] || exit 0
+[ -x /usr/libexec/pc-router/common.sh ] || exit 0
+
+# Небольшая задержка: ФС должна определиться blkid/block-mount'ом.
+sleep 3
+
+(
+    . /usr/libexec/pc-router/common.sh
+    pcr_load_env
+    PCR_VERBOSE=1
+    command -v block >/dev/null 2>&1 && block mount >/dev/null 2>&1
+    pcr_ensure_dirs
+    pcr_ensure_storage_user
+    if pcr_is_enabled ENABLE_SAMBA && [ -x /etc/init.d/samba4 ]; then
+        /etc/init.d/samba4 restart >/dev/null 2>&1 || true
+    fi
+    # HA/FileBrowser подхватят внешний диск: services.sh мигрирует volume при
+    # появлении монтирования и просто запустит отсутствующие контейнеры.
+    [ -x /usr/libexec/pc-router/services.sh ] && /usr/libexec/pc-router/services.sh apply >/dev/null 2>&1 || true
+    # NB: services.sh через hotplug может выполняться параллельно с загрузочным —
+    # идемпотентность inspect/start это переживает, а docker pull при уже
+    # существующем образе пропускается.
+) >/dev/null 2>&1 &
+exit 0

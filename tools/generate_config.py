@@ -1,0 +1,786 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+PC-router: генератор конфигураций OpenWrt из config.env + config.secrets.env.
+
+Один и тот же генератор используется:
+  * при сборке образа OpenWrt (scripts/build-openwrt-image.sh) — результаты
+    кладутся в overlay образа;
+  * мастером настройки (scripts/setup-wizard.sh --check) — проверка до записи;
+  * модульными тестами (tests/test_generate_config.py).
+
+Режимы сети:
+  routed  — STA-аплинк на главный роутер, NAT, своя подсеть LAN (по умолчанию).
+  bridged — STA(WDS)+AP(WDS)+Ethernet в одном мосте, IP выдаёт главный роутер.
+  wired   — кабель WAN (ETH_WAN) приоритетнее WiFi STA, AP+LAN за NAT.
+
+Секреты (пароли WiFi/root/samba/filebrowser) попадают ТОЛЬКО в отдельный
+файл out/etc/pc-router/secrets.env (рекомендуемый режим 0600) и в сгенерированные
+UCI-конфигурации WiFi (OpenWrt хранит ключи там же — как в штатном LuCI).
+В summary/README они не печатаются.
+"""
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+VALID_MODES = ("routed", "bridged", "wired")
+
+DEFAULTS = {
+    "PC_ROUTER_MODE": "routed",
+    "TIME_ZONE": "Europe/Amsterdam",
+    "WIFI_COUNTRY": "NL",
+    "LAN_IP": "192.168.5.1",
+    "LAN_NETMASK": "255.255.255.0",
+    "LAN_DHCP_START": "100",
+    "LAN_DHCP_LIMIT": "150",
+    "ETH_LAN": "eth0",
+    "ETH_WAN": "",
+    "AP_SSID": "PC-Router",
+    "UPLINK_SSID": "",
+    "WIFI_RADIO_FOR_AP": "radio0",
+    "WIFI_RADIO_FOR_STA": "radio0",
+    "WIFI_BAND": "5",
+    "WIFI_CHANNEL": "auto",
+    "WIFI_HTMODE": "auto",
+    "STORAGE_DEVICE": "auto",
+    "STORAGE_MOUNT": "/mnt/storage",
+    "ENABLE_SAMBA": "0",
+    "ENABLE_NFS": "0",
+    "ENABLE_DLNA": "0",
+    "ENABLE_FILEBROWSER": "0",
+    "ENABLE_HOMEASSISTANT": "0",
+    "ENABLE_ZIGBEE2MQTT": "0",
+    "UPLINK_CHANNEL": "auto",
+    "UPLINK_SUBNET": "",
+    "LAN_GATEWAY": "",
+    # --- секреты ---
+    "UPLINK_PASSWORD": "",
+    "AP_PASSWORD": "",
+    "ROOT_PASSWORD": "",
+    "SAMBA_USER": "storage",
+    "SAMBA_PASSWORD": "",
+    "FILEBROWSER_ADMIN_USER": "admin",
+    "FILEBROWSER_ADMIN_PASSWORD": "",
+}
+
+SECRET_KEYS = (
+    "UPLINK_PASSWORD",
+    "AP_PASSWORD",
+    "ROOT_PASSWORD",
+    "SAMBA_PASSWORD",
+    "FILEBROWSER_ADMIN_PASSWORD",
+)
+
+HA_IMAGE = "ghcr.io/home-assistant/home-assistant:stable"
+FILEBROWSER_IMAGE = "filebrowser/filebrowser:latest"
+MOSQUITTO_IMAGE = "eclipse-mosquitto:2"
+ZIGBEE2MQTT_IMAGE = "koenkk/zigbee2mqtt:latest"
+
+
+class ConfigError(ValueError):
+    pass
+
+
+def parse_env_file(path: Path) -> dict:
+    """Минимальный парсер KEY=VALUE: комментарии #, пустые строки, кавычки."""
+    out = {}
+    if not path.exists():
+        return out
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        # комментарии в конце незакавыченных значений не обрабатываем:
+        # пароль может содержать # — и это его право.
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        out[key] = value
+    return out
+
+
+def load_config(main_path: Path | None, secrets_path: Path | None) -> dict:
+    cfg = dict(DEFAULTS)
+    if main_path:
+        cfg.update(parse_env_file(main_path))
+    if secrets_path:
+        cfg.update(parse_env_file(secrets_path))
+    # Секреты могли случайно попасть и в основной файл — всё равно не теряем.
+    return cfg
+
+
+def truthy(v: str) -> bool:
+    return str(v).strip().lower() in ("1", "true", "yes", "on")
+
+
+def uci_quote(value) -> str:
+    """Экранирование значения для UCI: одинарные кавычки внутри удваиваем нельзя —
+    в UCI строки в одинарных кавычках, кавычку заменяем на \\' стиль OpenWrt."""
+    s = str(value).replace("\\", "\\\\").replace("'", "\\'")
+    return "'" + s + "'"
+
+
+def shell_quote(value) -> str:
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def validate(cfg: dict, *, require_upyplink_secret: bool = True) -> list:
+    """Возвращает список ошибок. Пустой список = конфигурация пригодна к сборке."""
+    errors = []
+    mode = cfg.get("PC_ROUTER_MODE", "routed")
+    if mode not in VALID_MODES:
+        errors.append(f"PC_ROUTER_MODE должен быть одним из {VALID_MODES}, получено {mode!r}")
+
+    # LAN IP / маска / DHCP-пул
+    try:
+        lan_ip = ipaddress.ip_address(cfg["LAN_IP"])
+        net = ipaddress.ip_network(f"{cfg['LAN_IP']}/{cfg['LAN_NETMASK']}", strict=False)
+        if lan_ip != net.network_address and lan_ip not in net:
+            errors.append("LAN_IP не принадлежит подсети LAN_NETMASK")
+        if str(net.network_address) == cfg["LAN_IP"] or str(net.broadcast_address) == cfg["LAN_IP"]:
+            errors.append("LAN_IP совпадает с адресом сети или broadcast")
+    except ValueError as e:
+        errors.append(f"Некорректные LAN_IP/LAN_NETMASK: {e}")
+        net = None
+    try:
+        start = int(cfg["LAN_DHCP_START"])
+        limit = int(cfg["LAN_DHCP_LIMIT"])
+        if start < 1 or limit < 1 or start + limit > 254:
+            errors.append("DHCP-пул выходит за пределы подсети /24 (проверьте START/LIMIT)")
+    except (TypeError, ValueError):
+        errors.append("LAN_DHCP_START/LAN_DHCP_LIMIT должны быть числами")
+
+    # WiFi-имена и пароли (WPA2 требует длину ключа от 8 до 63 символов)
+    if not cfg.get("AP_SSID"):
+        errors.append("Не задан AP_SSID (имя WiFi-точки этого ПК)")
+    if mode in ("routed", "bridged") and not cfg.get("UPLINK_SSID"):
+        errors.append("Не задан UPLINK_SSID (WiFi главного роутера) — без него аплинк не заработает")
+    ap_pw = cfg.get("AP_PASSWORD", "")
+    if not ap_pw:
+        errors.append("AP_PASSWORD пуст: задан WPA2 (psk2), без пароля точка доступа не поднимется. Задайте пароль >= 8 символов в config.secrets.env")
+    elif not (8 <= len(ap_pw) <= 63):
+        errors.append(f"AP_PASSWORD должен быть 8..63 символов (WPA2), сейчас {len(ap_pw)}")
+    up_pw = cfg.get("UPLINK_PASSWORD", "")
+    if require_upyplink_secret and cfg.get("UPLINK_SSID") and up_pw and not (8 <= len(up_pw) <= 63):
+        errors.append(f"UPLINK_PASSWORD должен быть 8..63 символов (WPA2), сейчас {len(up_pw)}")
+
+    band = str(cfg.get("WIFI_BAND", "5")).strip().lower()
+    if band not in ("5", "2.4", "2g", "5g", "auto"):
+        errors.append(f"WIFI_BAND должен быть 5, 2.4 или auto, получено {band!r}")
+    channel = str(cfg.get("WIFI_CHANNEL", "auto")).strip().lower()
+    if channel != "auto":
+        try:
+            ch = int(channel)
+            if not (1 <= ch <= 165):
+                errors.append(f"WIFI_CHANNEL вне диапазона: {ch}")
+        except ValueError:
+            errors.append(f"WIFI_CHANNEL должен быть auto или числом: {channel!r}")
+
+    if mode == "wired" and not cfg.get("ETH_WAN"):
+        errors.append("Режим wired требует ETH_WAN (второй Ethernet-порт под кабель к главному роутеру)")
+    if cfg.get("ETH_WAN") and cfg.get("ETH_WAN") == cfg.get("ETH_LAN"):
+        errors.append("ETH_LAN и ETH_WAN совпадают — укажите разные порты")
+
+    for radio_key in ("WIFI_RADIO_FOR_AP", "WIFI_RADIO_FOR_STA"):
+        if not re.fullmatch(r"radio\d+", str(cfg.get(radio_key, ""))):
+            errors.append(f"{radio_key} должен быть вида radio0/radio1, получено {cfg.get(radio_key)!r}")
+
+    up_channel = str(cfg.get("UPLINK_CHANNEL", "auto")).strip().lower()
+    if up_channel != "auto" and up_channel != "":
+        try:
+            uch = int(up_channel)
+            if not (1 <= uch <= 165):
+                errors.append(f"UPLINK_CHANNEL вне диапазона: {uch}")
+        except ValueError:
+            errors.append(f"UPLINK_CHANNEL должен быть auto или числом: {up_channel!r}")
+    if cfg.get("LAN_GATEWAY"):
+        try:
+            ipaddress.ip_address(cfg["LAN_GATEWAY"])
+        except ValueError:
+            errors.append(f"LAN_GATEWAY должен быть IPv4-адресом: {cfg['LAN_GATEWAY']!r}")
+    if cfg.get("UPLINK_SUBNET"):
+        try:
+            up_net = ipaddress.ip_network(cfg["UPLINK_SUBNET"], strict=False)
+            if net is not None and up_net.overlaps(net):
+                errors.append(f"LAN ({net}) пересекается с подсетью главного роутера UPLINK_SUBNET={up_net} — в routed-режиме выберите другую LAN_IP")
+        except ValueError as e:
+            errors.append(f"UPLINK_SUBNET некорректна: {e}")
+
+    mount = cfg.get("STORAGE_MOUNT", "/mnt/storage")
+    if not str(mount).startswith("/mnt/"):
+        errors.append(f"STORAGE_MOUNT должен быть под /mnt/, получено {mount!r}")
+
+    if cfg.get("ENABLE_ZIGBEE2MQTT") == "1" and not truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
+        errors.append("ENABLE_ZIGBEE2MQTT=1 требует ENABLE_HOMEASSISTANT=1")
+    return errors
+
+
+# ─────────────────────────主义генераторы секций UCI ─────────────────────────
+
+def wifi_band_htmode(cfg: dict):
+    """(band, htmode, default_channel) по WIFI_BAND/WIFI_HTMODE/WIFI_CHANNEL."""
+    band_raw = str(cfg.get("WIFI_BAND", "5")).strip().lower()
+    ht = str(cfg.get("WIFI_HTMODE", "auto")).strip()
+    channel = str(cfg.get("WIFI_CHANNEL", "auto")).strip().lower()
+    if band_raw in ("2.4", "2g"):
+        band, auto_ht, default_ch = "2g", "HT40", "6"
+    elif band_raw in ("5", "5g", "auto"):
+        band, auto_ht, default_ch = "5g", "VHT80", "36"
+    else:
+        band, auto_ht, default_ch = "5g", "VHT80", "36"
+    if ht.lower() == "auto" or not ht:
+        ht = auto_ht
+    if channel == "auto":
+        # Одна радиоточка AP+STA обязана работать на канале аплинка: если владелец
+        # указал канал главного роутера — это приоритетнее нашей "36 по умолчанию".
+        up_ch = str(cfg.get("UPLINK_CHANNEL", "auto")).strip().lower()
+        same_radio = cfg.get("WIFI_RADIO_FOR_AP") == cfg.get("WIFI_RADIO_FOR_STA")
+        if same_radio and up_ch.isdigit():
+            channel = up_ch
+        else:
+            channel = default_ch
+    return band, ht, channel
+
+
+
+def wifi_encryption_lines(password: str) -> str:
+    """Строки encryption/key для wifi-iface. Пустой пароль = открытая сеть (none)."""
+    if password:
+        return f"\toption encryption 'psk2'\n\toption key {uci_quote(password)}\n"
+    return "\toption encryption 'none'\n"
+
+def gen_wireless(cfg: dict) -> str:
+    mode = cfg["PC_ROUTER_MODE"]
+    band, htmode, channel = wifi_band_htmode(cfg)
+    ap_radio = cfg["WIFI_RADIO_FOR_AP"]
+    sta_radio = cfg["WIFI_RADIO_FOR_STA"]
+    sta_network = "lan" if mode == "bridged" else "wwan"
+    wds_ap = "\toption wds '1'\n" if mode == "bridged" else ""
+    wds_sta = "\toption wds '1'\n" if mode == "bridged" else ""
+    country = cfg.get("WIFI_COUNTRY") or "NL"
+
+    def device_section(radio):
+        return (
+            f"config wifi-device '{radio}'\n"
+            f"\toption type 'mac80211'\n"
+            f"\toption channel '{channel}'\n"
+            f"\toption band '{band}'\n"
+            f"\toption htmode '{htmode}'\n"
+            f"\toption country '{country}'\n"
+            f"\toption disabled '0'\n"
+        )
+
+    parts = []
+    # Уникальные радио в порядке AP, STA
+    seen = []
+    for r in (ap_radio, sta_radio):
+        if r not in seen:
+            seen.append(r)
+            parts.append(device_section(r))
+    parts.append(
+        "config wifi-iface 'ap'\n"
+        f"\toption device '{ap_radio}'\n"
+        "\toption mode 'ap'\n"
+        "\toption network 'lan'\n"
+        f"\toption ssid {uci_quote(cfg.get('AP_SSID',''))}\n"
+        + wifi_encryption_lines(cfg.get('AP_PASSWORD',''))
+        + "\toption isolate '0'\n"
+        + wds_ap
+    )
+    if mode != "wired" or cfg.get("UPLINK_SSID"):
+        parts.append(
+            "config wifi-iface 'sta'\n"
+            f"\toption device '{sta_radio}'\n"
+            "\toption mode 'sta'\n"
+            f"\toption network '{sta_network}'\n"
+            f"\toption ssid {uci_quote(cfg.get('UPLINK_SSID',''))}\n"
+            + wifi_encryption_lines(cfg.get('UPLINK_PASSWORD',''))
+            + wds_sta
+            + "\toption disabled '0'\n"
+        )
+    # если AP и STA на разных радио — второму радио тоже нужен разумный band/channel (уже есть)
+    return "\n".join(p.rstrip("\n") for p in parts) + "\n"
+
+
+def gen_network(cfg: dict) -> str:
+    mode = cfg["PC_ROUTER_MODE"]
+    eth_lan = cfg.get("ETH_LAN") or "eth0"
+    eth_wan = cfg.get("ETH_WAN") or ""
+    ihes = []
+    ihes.append(
+        "config interface 'loopback'\n"
+        "\toption device 'lo'\n"
+        "\toption proto 'static'\n"
+        "\toption ipaddr '127.0.0.1'\n"
+        "\toption netmask '255.0.0.0'\n"
+    )
+    if mode == "bridged":
+        if cfg.get("LAN_GATEWAY"):
+            # Предпочтительный вариант: статический управляющий IP в подсети главного
+            # роутера + шлюз/DNS главным роутером (классический dumb AP).
+            ihes.append(
+                "config interface 'lan'\n"
+                "\toption device 'br-lan'\n"
+                "\toption proto 'static'\n"
+                f"\toption ipaddr '{cfg['LAN_IP']}'\n"
+                f"\toption netmask '{cfg['LAN_NETMASK']}'\n"
+                f"\toption gateway '{cfg['LAN_GATEWAY']}'\n"
+                f"\tlist dns '{cfg['LAN_GATEWAY']}'\n"
+                "\n"
+                "config device\n"
+                "\toption name 'br-lan'\n"
+                "\toption type 'bridge'\n"
+                f"\tlist ports '{eth_lan}'\n"
+            )
+        else:
+            ihes.append(
+                "config interface 'lan'\n"
+                "\toption device 'br-lan'\n"
+                "\toption proto 'dhcp'\n"
+                "\n"
+                "config device\n"
+                "\toption name 'br-lan'\n"
+                "\toption type 'bridge'\n"
+                f"\tlist ports '{eth_lan}'\n"
+                "\n"
+                "# Постоянный управляющий IP (независимо от DHCP главного роутера)\n"
+                "config interface 'lan_alias'\n"
+                "\toption device 'br-lan'\n"
+                "\toption proto 'static'\n"
+                f"\toption ipaddr '{cfg['LAN_IP']}'\n"
+                f"\toption netmask '{cfg['LAN_NETMASK']}'\n"
+            )
+    else:
+        ihes.append(
+            "config interface 'lan'\n"
+            "\toption device 'br-lan'\n"
+            "\toption proto 'static'\n"
+            f"\toption ipaddr '{cfg['LAN_IP']}'\n"
+            f"\toption netmask '{cfg['LAN_NETMASK']}'\n"
+            "\n"
+            "config device\n"
+            "\toption name 'br-lan'\n"
+            "\toption type 'bridge'\n"
+            f"\tlist ports '{eth_lan}'\n"
+        )
+    if mode == "wired":
+        ihes.append(
+            "config interface 'wan'\n"
+            f"\toption device '{eth_wan}'\n"
+            "\toption proto 'dhcp'\n"
+            "\toption metric '10'\n"
+        )
+        if cfg.get("UPLINK_SSID"):
+            ihes.append(
+                "config interface 'wwan'\n"
+                "\toption proto 'dhcp'\n"
+                "\toption metric '100'\n"
+            )
+    elif mode == "routed":
+        ihes.append(
+            "config interface 'wwan'\n"
+            "\toption proto 'dhcp'\n"
+            "\toption metric '100'\n"
+        )
+    # IPv6 на WAN включаем только в wired-режиме; в остальных — интерфейс отключён,
+    # чтобы dhcpv6 случайно не перехватил wwan/lan.
+    if mode == "wired":
+        ihes.append(
+            "config interface 'wan6'\n"
+            "\toption device '@wan'\n"
+            "\toption proto 'dhcpv6'\n"
+        )
+    else:
+        ihes.append(
+            "config interface 'wan6'\n"
+            "\toption device '@wan'\n"
+            "\toption proto 'dhcpv6'\n"
+            "\toption disabled '1'\n"
+        )
+    return "\n".join(p.rstrip("\n") for p in ihes) + "\n"
+
+
+def gen_dhcp(cfg: dict) -> str:
+    mode = cfg["PC_ROUTER_MODE"]
+    ignore = "1" if mode == "bridged" else "0"
+    return (
+        "config dnsmasq\n"
+        "\toption domainneeded '1'\n"
+        "\toption boguspriv '1'\n"
+        "\toption filterwinmac '0'\n"
+        "\toption localise_queries '1'\n"
+        "\toption rebind_protection '1'\n"
+        "\toption rebind_localhost '1'\n"
+        "\toption local '/lan/'\n"
+        "\toption domain 'lan'\n"
+        "\toption expandhosts '1'\n"
+        "\toption cachesize '1000'\n"
+        "\toption nonegcache '0'\n"
+        "\toption authoritative '1'\n"
+        "\toption readethers '1'\n"
+        "\toption leasefile '/tmp/dhcp.leases'\n"
+        "\toption resolvfile '/tmp/resolv.conf.d/resolv.conf.auto'\n"
+        "\t#list server '8.8.8.8'\n"
+        "\n"
+        "config dhcp 'lan'\n"
+        "\toption interface 'lan'\n"
+        f"\toption ignore '{ignore}'\n"
+        f"\toption start '{cfg['LAN_DHCP_START']}'\n"
+        f"\toption limit '{cfg['LAN_DHCP_LIMIT']}'\n"
+        "\toption leasetime '12h'\n"
+        "\toption dhcpv4 'server'\n"
+        "\n"
+        "config dhcp 'wan'\n"
+        "\toption interface 'wan'\n"
+        "\toption ignore '1'\n"
+    )
+
+
+
+def gen_firewall(cfg: dict) -> str:
+    mode = cfg["PC_ROUTER_MODE"]
+    parts = [
+        "config defaults\n"
+        "\toption syn_flood '1'\n"
+        "\toption input 'REJECT'\n"
+        "\toption output 'ACCEPT'\n"
+        "\toption forward 'REJECT'\n"
+        "\toption flow_offloading '1'\n"
+        "\toption flow_offloading_hw '1'\n"
+        "\toption fullcone '0'\n",
+        "config zone\n"
+        "\toption name 'lan'\n"
+        "\tlist network 'lan'\n"
+        + ("\tlist network 'lan_alias'\n" if mode == "bridged" and not cfg.get("LAN_GATEWAY") else "")
+        + "\toption input 'ACCEPT'\n"
+        "\toption output 'ACCEPT'\n"
+        "\toption forward 'ACCEPT'\n",
+    ]
+    if mode != "bridged":
+        nets = []
+        if mode == "wired":
+            nets.append("wan")
+        if cfg.get("UPLINK_SSID") or mode in ("routed", "wired"):
+            nets.append("wwan")
+        parts.append(
+            "config zone\n"
+            "\toption name 'wan'\n"
+            f"\tlist network {uci_quote(' '.join(nets))}\n"
+            "\toption input 'REJECT'\n"
+            "\toption output 'ACCEPT'\n"
+            "\toption forward 'REJECT'\n"
+            "\toption masq '1'\n"
+            "\toption mtu_fix '1'\n"
+        )
+        parts.append("config forwarding\n\toption src 'lan'\n\toption dest 'wan'\n")
+        # Сервисы самого роутера (LuCI/HA/FileBrowser/Samba/SSH) доступны и из
+        # главной сети — иначе из сети главного роутера к HA не достучаться.
+        # В routed-режиме это осознанное правило домашней сети; порты указаны явно.
+        # NB: без option dest — это INPUT-правило для сервисов самого роутера.
+        # С dest lan это был бы FORWARD, и пакеты к локально опубликованным
+        # LuCI/HA/FileBrowser из главной сети резались бы политикой wan INPUT.
+        parts.append(
+            "config rule\n"
+            "\toption name 'PC-router services from uplink'\n"
+            "\toption src 'wan'\n"
+            "\toption proto 'tcp'\n"
+            "\toption dest_port '22 80 443 445 8123 8082 8080'\n"
+            "\toption target 'ACCEPT'\n"
+        )
+        parts.append(
+            "config rule\n"
+            "\toption name 'Allow-DHCP-Renew'\n"
+            "\toption src 'wan'\n"
+            "\toption proto 'udp'\n"
+            "\toption dest_port '68'\n"
+            "\toption target 'ACCEPT'\n"
+        )
+    else:
+        # bridged: отдельной wan-зоны нет (STA/WDS в мосте lan). Правила ниже
+        # относятся к поведения по умолчанию и не критичны, но держим wan-зону
+        # пустой только если сеть wan появится у пользователя вручную.
+        parts.append(
+            "config zone\n"
+            "\toption name 'wan'\n"
+            "\tlist network 'wan'\n"
+            "\toption input 'REJECT'\n"
+            "\toption output 'ACCEPT'\n"
+            "\toption forward 'REJECT'\n"
+            "\toption masq '1'\n"
+            "\toption mtu_fix '1'\n"
+        )
+    parts.append(
+        "config rule\n"
+        "\toption name 'Allow-Ping'\n"
+        "\toption src 'wan'\n"
+        "\toption proto 'icmp'\n"
+        "\toption icmp_type 'echo-request'\n"
+        "\toption target 'ACCEPT'\n"
+    )
+    parts.append(
+        "config include 'pc-router-extra'\n"
+        "\toption type 'script'\n"
+        "\toption path '/etc/firewall.pc-router'\n"
+        "\toption reload '1'\n"
+    )
+    return "\n".join(p.rstrip("\n") for p in parts) + "\n"
+
+
+def gen_samba(cfg: dict) -> str:
+    user = cfg.get("SAMBA_USER") or "storage"
+    guest = "yes" if not cfg.get("SAMBA_PASSWORD") else "no"
+    valid = "" if guest == "yes" else f"\toption valid_users '{user}'\n"
+    return (
+        "config samba4 'global'\n"
+        "\toption workgroup 'WORKGROUP'\n"
+        "\toption charset 'UTF-8'\n"
+        "\toption manglednames '0'\n"
+        "\toption netbiosname 'PC-ROUTER'\n"
+        "\n"
+        "config sambashare 'storage'\n"
+        "\toption name 'storage'\n"
+        f"\toption path '{cfg.get('STORAGE_MOUNT','/mnt/storage')}'\n"
+        "\toption read_only 'no'\n"
+        f"\toption guest_ok '{guest}'\n"
+        + valid
+        + "\toption create_mask '0660'\n"
+        "\toption directory_mask '0770'\n"
+        "\toption force_user 'storage'\n"
+        "\toption force_group 'storage'\n"
+    )
+
+
+def gen_nfs_exports(cfg: dict) -> str:
+    try:
+        net = ipaddress.ip_network(f"{cfg['LAN_IP']}/{cfg['LAN_NETMASK']}", strict=False)
+        subnet = str(net.network_address) + "/" + str(net.prefixlen)
+    except Exception:
+        subnet = "192.168.5.0/24"
+    return f"{cfg.get('STORAGE_MOUNT','/mnt/storage')} {subnet}(rw,sync,no_subtree_wrapping,root_squash)\n"
+
+
+
+def gen_minidlna(cfg: dict) -> str:
+    mount = cfg.get("STORAGE_MOUNT", "/mnt/storage")
+    return (
+        "config minidlna 'global'\n"
+        "\toption enabled '1'\n"
+        f"\tlist mediadir '{mount}/shared'\n"
+        f"\tlist mediadir '{mount}'\n"
+        f"\toption db_dir '{mount}/.minidlna'\n"
+        "\toption root_container 'B'\n"
+        "\toption inotify '1'\n"
+        "\toption notify_interval '900'\n"
+        "\toption friendly_name 'PC-router DLNA'\n"
+        "\toption album_art_names 'Cover.jpg/cover.jpg/AlbumArtSmall.jpg/AlbumArt.jpg'\n"
+    )
+
+def gen_pc_router_env(cfg: dict) -> str:
+    """Shell-env без секретов — читается скриптами на самом роутере."""
+    keys = [k for k in DEFAULTS if k not in SECRET_KEYS]
+    lines = ["# Сгенерировано tools/generate_config.py — не редактировать вручную; правьте config.env"]
+    for k in keys:
+        lines.append(f"{k}={shell_quote(cfg.get(k, DEFAULTS.get(k,'')))}")
+    return "\n".join(lines) + "\n"
+
+
+def gen_secrets_env(cfg: dict) -> str:
+    lines = ["# СЕКРЕТЫ PC-router. Режим файла должен быть 0600. Не коммитить!"]
+    for k in SECRET_KEYS:
+        lines.append(f"{k}={shell_quote(cfg.get(k,''))}")
+    return "\n".join(lines) + "\n"
+
+
+def summary_dict(cfg: dict) -> dict:
+    lan_ip = cfg.get("LAN_IP", "")
+    return {
+        "mode": cfg.get("PC_ROUTER_MODE"),
+        "lan_ip": lan_ip,
+        "management_urls": {
+            "luci": f"http://{lan_ip}/",
+            "dashboard": f"http://{lan_ip}/pc-router.html",
+            "home_assistant": f"http://{lan_ip}:8123",
+            "filebrowser": f"http://{lan_ip}:8082",
+            "samba": f"\\\\{lan_ip}\\storage",
+        },
+        "wifi": {
+            "ap_ssid": cfg.get("AP_SSID"),
+            "uplink_ssid": cfg.get("UPLINK_SSID"),
+            "ap_radio": cfg.get("WIFI_RADIO_FOR_AP"),
+            "sta_radio": cfg.get("WIFI_RADIO_FOR_STA"),
+            "same_radio_ap_sta": cfg.get("WIFI_RADIO_FOR_AP") == cfg.get("WIFI_RADIO_FOR_STA"),
+            "band_htmode_channel": "/".join(wifi_band_htmode(cfg)),
+        },
+        "ethernet": {"lan": cfg.get("ETH_LAN"), "wan": cfg.get("ETH_WAN") or None},
+        "storage_mount": cfg.get("STORAGE_MOUNT"),
+        "storage_device": cfg.get("STORAGE_DEVICE"),
+        "services": {
+            "samba": truthy(cfg.get("ENABLE_SAMBA", "0")),
+            "nfs": truthy(cfg.get("ENABLE_NFS", "0")),
+            "dlna": truthy(cfg.get("ENABLE_DLNA", "0")),
+            "filebrowser": truthy(cfg.get("ENABLE_FILEBROWSER", "0")),
+            "home_assistant": truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")),
+            "zigbee2mqtt": truthy(cfg.get("ENABLE_ZIGBEE2MQTT", "0")),
+        },
+        "warnings": build_warnings(cfg),
+    }
+
+
+def build_warnings(cfg: dict) -> list:
+    w = []
+    if cfg.get("WIFI_RADIO_FOR_AP") == cfg.get("WIFI_RADIO_FOR_STA"):
+        w.append(
+            "AP и STA на одной радиокарте: нужен драйвер с поддержкой одновременных "
+            "AP+STA (Atheros/Mediatek — обычно да; Intel — часто нет). Если WiFi не "
+            "поднимется, поставьте второй USB/PCIe WiFi-адаптер и укажите "
+            "WIFI_RADIO_FOR_STA=radio1 (см. docs/TROUBLESHOOTING.md)."
+        )
+    if cfg.get("WIFI_RADIO_FOR_AP") == cfg.get("WIFI_RADIO_FOR_STA") and cfg.get("PC_ROUTER_MODE") != "wired":
+        up_ch = str(cfg.get("UPLINK_CHANNEL", "auto")).strip().lower()
+        ap_ch = str(cfg.get("WIFI_CHANNEL", "auto")).strip().lower()
+        if up_ch.isdigit() and ap_ch.isdigit() and up_ch != ap_ch:
+            w.append(
+                f"AP и STA на одной карте, но каналы разные: AP-канал {ap_ch}, канал главного роутера {up_ch}. "
+                "Многие драйверы требуют ОДИН канал для AP+STA — укажите WIFI_CHANNEL равным каналу главного роутера."
+            )
+        elif not up_ch.isdigit() and ap_ch == "auto":
+            w.append(
+                "AP и STA на одной радиокарте работают на ОДНОМ канале. Канал главного роутера не указан "
+                "(UPLINK_CHANNEL=auto) — AP встанет на канал по умолчанию (36/6). Если главный роутер на другом канале, "
+                "укажите UPLINK_CHANNEL=<его канал> в config.env (смотреть в его веб-интерфейсе в настройках WiFi)."
+            )
+    if cfg.get("PC_ROUTER_MODE") == "bridged":
+        w.append(
+            "Режим bridged требует включённого WDS (4addr) на главном роутере, "
+            "иначе аплинк не заработает. Управляющий адрес LAN_IP должен быть "
+            "свободен в сети главного роутера. Рекомендуется указать LAN_GATEWAY (IP главного роутера) — тогда управляющий IP будет статическим в его подсети."
+        )
+    if cfg.get("PC_ROUTER_MODE") == "routed":
+        w.append(
+            "Режим routed = NAT: устройства за этим роутером в отдельной подсети. "
+            "mDNS от главной сети пробрасывается рефлектором Avahi."
+        )
+    if not cfg.get("AP_PASSWORD"):
+        w.append("AP_PASSWORD пуст: точка доступа будет с пустым ключом — небезопасно, задайте пароль.")
+    if not cfg.get("ROOT_PASSWORD"):
+        w.append("ROOT_PASSWORD пуст: при сборке будет сгенерирован/оставлен пустым — обязательно задайте пароль root.")
+    if not cfg.get("SAMBA_PASSWORD") and truthy(cfg.get("ENABLE_SAMBA", "0")):
+        w.append("SAMBA_PASSWORD пуст: шаринг Samba работает гостевым на запись в домашней LAN. Задайте пароль для ограничения доступа.")
+    return w
+
+
+def write_outputs(cfg: dict, out_dir: Path) -> dict:
+    """Записывает дерево файлов OpenWrt в out_dir (структура как в rootfs)."""
+    def w(rel: str, content: str, mode_bits=None):
+        p = out_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+        if mode_bits is not None:
+            os.chmod(p, mode_bits)
+        return str(p)
+
+    files = {}
+    files["wireless"] = w("etc/config/wireless", gen_wireless(cfg))
+    files["network"] = w("etc/config/network", gen_network(cfg))
+    files["dhcp"] = w("etc/config/dhcp", gen_dhcp(cfg))
+    files["firewall"] = w("etc/config/firewall", gen_firewall(cfg))
+    if truthy(cfg.get("ENABLE_SAMBA", "0")):
+        files["samba4"] = w("etc/config/samba4", gen_samba(cfg))
+    if truthy(cfg.get("ENABLE_NFS", "0")):
+        files["nfs_exports"] = w("etc/exports.d/pc-router.exports", gen_nfs_exports(cfg))
+    if truthy(cfg.get("ENABLE_DLNA", "0")):
+        files["minidlna"] = w("etc/config/minidlna", gen_minidlna(cfg))
+    if truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
+        files["avahi_daemon"] = w(
+            "etc/avahi/avahi-daemon.conf",
+            "[server]\nuse-ipv4=yes\nuse-ipv6=no\n\n[reflector]\nenable-reflector=yes\nreflect-ipv=yes\n\n"
+            "[publishing]\npublish-workstation=yes\npublish-hinfo=no\npublish-addresses=yes\n",
+        )
+    files["pc_router_env"] = w("etc/pc-router/pc-router.env", gen_pc_router_env(cfg))
+    files["secrets_env"] = w("etc/pc-router/secrets.env", gen_secrets_env(cfg), 0o600)
+    summary = summary_dict(cfg)
+    files["summary_json"] = w("etc/pc-router/summary.json", json.dumps(summary, ensure_ascii=False, indent=2) + "\n")
+    # Человекочитаемая сводка — БЕЗ паролей.
+    txt = []
+    txt.append("PC-router — сводка конфигурации (паролей здесь нет)")
+    txt.append("=" * 60)
+    txt.append(f"Режим:            {summary['mode']}")
+    txt.append(f"LAN IP роутера:    {summary['lan_ip']}")
+    txt.append(f"WiFi точка (AP):   {summary['wifi']['ap_ssid']}  ({summary['wifi']['band_htmode_channel']})")
+    txt.append(f"WiFi аплинк (STA): {summary['wifi']['uplink_ssid'] or '(кабель)'}")
+    txt.append(f"Ethernet LAN:      {summary['ethernet']['lan']}" + (f", WAN: {summary['ethernet']['wan']}" if summary['ethernet']['wan'] else ""))
+    txt.append(f"Хранилище:         {summary['storage_device']} -> {summary['storage_mount']}")
+    txt.append("")
+    txt.append("Сервисы:")
+    for name, on in summary["services"].items():
+        txt.append(f"  {'ВКЛ ' if on else 'выкл'} {name}")
+    txt.append("")
+    txt.append("Адреса управления:")
+    for name, url in summary["management_urls"].items():
+        txt.append(f"  {name:20s} {url}")
+    if summary["warnings"]:
+        txt.append("")
+        txt.append("Предупреждения:")
+        for warn in summary["warnings"]:
+            txt.append(f"  ! {warn}")
+    files["summary_txt"] = w("etc/pc-router/summary.txt", "\n".join(txt) + "\n")
+    return files
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="PC-router: генератор конфигураций OpenWrt")
+    ap.add_argument("--config", default="config.env", help="основной config.env")
+    ap.add_argument("--secrets", default=None, help="config.secrets.env (по умолчанию <config>.secrets.env рядом)")
+    ap.add_argument("--out", default="out/openwrt-rootfs", help="куда писать rootfs-дерево")
+    ap.add_argument("--mode", choices=VALID_MODES, default=None, help="переопределить PC_ROUTER_MODE")
+    ap.add_argument("--check", action="store_true", help="только проверить конфигурацию, файлы не писать")
+    args = ap.parse_args(argv)
+
+    main_path = Path(args.config) if args.config else None
+    secrets_path = Path(args.secrets) if args.secrets else None
+    if secrets_path is None and main_path is not None:
+        # ищем config.secrets.env рядом с config.env и в корне проекта
+        for cand in (main_path.with_name("config.secrets.env"), Path("config.secrets.env")):
+            if cand.exists():
+                secrets_path = cand
+                break
+
+    cfg = load_config(main_path, secrets_path)
+    if args.mode:
+        cfg["PC_ROUTER_MODE"] = args.mode
+
+    errors = validate(cfg)
+    for warn in build_warnings(cfg):
+        print(f"[предупреждение] {warn}", file=sys.stderr)
+    if errors:
+        for e in errors:
+            print(f"[ошибка] {e}", file=sys.stderr)
+        return 2
+    if args.check:
+        print("Конфигурация корректна.")
+        return 0
+
+    out_dir = Path(args.out)
+    files = write_outputs(cfg, out_dir)
+    print(f"Сгенерировано файлов: {len(files)} -> {out_dir}")
+    for k, v in files.items():
+        print(f"  {k}: {v}")
+    print("\nИтог:")
+    print(Path(files["summary_txt"]).read_text(encoding="utf-8"))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

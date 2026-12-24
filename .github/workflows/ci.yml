@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test deps
+        run: pip install pyyaml
+      - name: Syntax check (host scripts)
+        run: |
+          bash -n install.sh scripts/*.sh
+      - name: Unit & consistency tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Generator smoke (default example must be invalid without uplink -> wizard path)
+        run: |
+          set +e
+          python3 tools/generate_config.py --config config.example.env --secrets config.secrets.example.env --check
+          code=$?
+          # Пример без UPLINK_SSID обязан завершаться кодом 2 — это проверка валидатора
+          test "$code" = "2"

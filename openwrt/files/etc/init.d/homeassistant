@@ -1,0 +1,19 @@
+#!/bin/sh /etc/rc.common
+# PC-router: применяет Docker-сервисы (Home Assistant / File Browser /
+# Zigbee2MQTT) один раз при загрузке. Сами контейнеры имеют
+# --restart unless-stopped и переживают перезагрузку dockerd.
+# Имя службы историческое (главный сервис — HA), но она поднимает все
+# включённые в config.env Docker-сервисы.
+START=99
+STOP=10
+USE_PROCD=1
+
+start_service() {
+    procd_open_instance
+    procd_set_param command /usr/libexec/pc-router/services.sh apply
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    # Одна попытка + редкие ретраи: скрипт идемпотентен и сам ждёт docker.
+    procd_set_param respawn 3600 5 5
+    procd_close_instance
+}

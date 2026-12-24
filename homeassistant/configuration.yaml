@@ -1,0 +1,38 @@
+# Home Assistant — базовая конфигурация PC-router (канонический файл репозитория).
+# При сборке образа OpenWrt копируется на устройство в /etc/pc-router/ и оттуда
+# при первом старте HA — в ${STORAGE}/homeassistant/config/configuration.yaml,
+# где __TIME_ZONE__ заменяется на TIME_ZONE из config.env.
+# Дальше конфигурация правится через интерфейс HA (все правки лежат на диске).
+homeassistant:
+  name: PC-Router Home
+  country: NL
+  currency: EUR
+  time_zone: "__TIME_ZONE__"
+  unit_system: metric
+
+default_config:
+
+http:
+  use_x_forwarded_for: true
+  trusted_proxies:
+    - 127.0.0.1
+    - "::1"
+
+# Recorder: история 10 дней (purge_keep_days), шумные сущности исключены.
+# БД по умолчанию — SQLite в папке конфига на внешнем диске.
+recorder:
+  purge_keep_days: 10
+  exclude:
+    domains:
+      - updater
+    entity_globs:
+      - sensor.*_uptime
+      - sensor.utc*
+
+# Интеграция MQTT (Zigbee2MQTT и др.) добавляется через UI:
+# Настройки → Устройства и службы → Добавить → MQTT (mqtt://localhost:1883).
+
+logger:
+  default: info
+  logs:
+    homeassistant.components.mqtt: info

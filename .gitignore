@@ -1,0 +1,21 @@
+# Секреты и личные конфиги (никогда не коммитить)
+config.env
+config.secrets.env
+*.secrets.env
+.env
+*.img
+*.img.gz
+out/
+build/
+imagebuilder/
+*.tar.zst
+*.tar.xz
+
+# HA: реальные данные/Базы/секреты не храним в git
+homeassistant/config/secrets.yaml
+homeassistant/config/.storage/
+homeassistant/config/home-assistant_v2.db*
+homeassistant/config/*.log
+
+__pycache__/
+*.pyc
