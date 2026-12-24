@@ -217,6 +217,28 @@ LuCI → Система → Флеш-прошивка, либо `sysupgrade <о�
 
 ---
 
+## С Windows
+
+Полный Windows-путь — [docs/WINDOWS.md](docs/WINDOWS.md). Коротко:
+
+```powershell
+# 1) Включить WSL2 (один раз, PowerShell от администратора), перезагрузка:
+wsl --install -d Ubuntu
+
+# 2) Собрать образ из PowerShell (мастер настройки спросит всё в этом окне):
+powershell -ExecutionPolicy Bypass -File .\windows\build-image.ps1
+
+# 3) Записать out\*.img.gz на USB из Windows (Rufus в режиме DD или Etcher),
+#    загрузить ПК с флешки по boot-меню (F8-F12) — Windows на диске не тронут.
+
+# Проверить без железа (QEMU на Windows, ничего не стирается):
+powershell -ExecutionPolicy Bypass -File .\windows\qemu-test.ps1
+```
+
+Сборка идёт внутри WSL (Linux-инструментам OpenWrt нужна Linux-среда), а
+запуск и запись — чисто Windows-шагами. Настоящий роутер из виртуалки/WSL не
+получается — для этого ПК грузится с записанного носителя.
+
 ## Проверка без железа: QEMU
 
 Образ можно загрузить в виртуальную машину и проверить LuCI/SSH/дашборд до
@@ -273,7 +295,8 @@ openwrt/files/             overlay в образ: службы, hotplug, uci-def
 docker-compose.yml         те же сервисы для QEMU/внешнего запуска
 homeassistant/             базовая configuration.yaml (копируется при сборке)
 tests/                     unittest по всему выше
-docs/                      HOMEASSISTANT.md, TROUBLESHOOTING.md, ARCHITECTURE.md
+docs/                      HOMEASSISTANT.md, TROUBLESHOOTING.md, ARCHITECTURE.md, WINDOWS.md
+windows/                   build-image.ps1, qemu-test.ps1, build-in-wsl.sh (сборка/тест из Windows)
 ```
 
 Не работает WiFi / HA не грузится / диск не виден? → [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).

@@ -31,7 +31,7 @@ def read(rel):
 
 class TestShellSyntax(unittest.TestCase):
     def test_all_host_scripts_bash_n(self):
-        scripts = [ROOT / "install.sh"] + sorted((ROOT / "scripts").glob("*.sh"))
+        scripts = [ROOT / "install.sh"] + sorted((ROOT / "scripts").glob("*.sh")) + sorted((ROOT / "windows").glob("*.sh"))
         self.assertTrue(scripts)
         for s in scripts:
             r = run(["bash", "-n", str(s)])
@@ -61,7 +61,8 @@ class TestShellSyntax(unittest.TestCase):
                     "openwrt/files/etc/init.d/pc-router-storage",
                     "openwrt/files/usr/sbin/pc-router-status",
                     "openwrt/files/usr/sbin/pc-router-speed",
-                    "openwrt/files/etc/init.d/pc-router-tune"]:
+                    "openwrt/files/etc/init.d/pc-router-tune",
+                    "windows/build-in-wsl.sh"]:
             mode = os.stat(ROOT / rel).st_mode
             self.assertTrue(mode & stat.S_IXUSR, f"{rel} не исполняемый")
 
@@ -237,7 +238,7 @@ class TestOverlayAndDocs(unittest.TestCase):
     def test_readme_key_sections(self):
         readme = read("README.md")
         for needle in ["OpenWrt", "Home Assistant", "setup-wizard", "build-openwrt-image",
-                       "write-image", "192.168.5.1", "qemu-test"]:
+                       "write-image", "192.168.5.1", "qemu-test", "WINDOWS.md", "build-image.ps1"]:
             self.assertIn(needle, readme, f"В README нет раздела/упоминания: {needle}")
 
 
@@ -331,6 +332,29 @@ exit 1
             self.assertNotIn("__TIME_ZONE__", content)
             # volume контейнера HA указывает именно в эту папку
             self.assertIn(f"{seeded.parent}:/config", log)
+
+
+
+class TestWindowsSupport(unittest.TestCase):
+    def test_windows_scripts_and_docs(self):
+        for rel in ["windows/build-image.ps1", "windows/qemu-test.ps1", "windows/build-in-wsl.sh", "docs/WINDOWS.md"]:
+            self.assertTrue((ROOT / rel).exists(), f"нет {rel}")
+        build_ps1 = read("windows/build-image.ps1")
+        self.assertIn("wsl.exe", build_ps1)
+        self.assertIn("build-in-wsl.sh", build_ps1)
+        self.assertIn("wslpath", build_ps1)
+        qemu_ps1 = read("windows/qemu-test.ps1")
+        self.assertIn("qemu-system-x86_64.exe", qemu_ps1)
+        self.assertIn("snapshot=on", qemu_ps1)
+        self.assertIn("hostfwd", qemu_ps1)
+        self.assertIn("Expand-GzipFile", qemu_ps1)
+        wsl_sh = read("windows/build-in-wsl.sh")
+        self.assertIn("rsync", wsl_sh)
+        self.assertIn("setup-wizard.sh", wsl_sh)
+        self.assertIn("build-openwrt-image.sh", wsl_sh)
+        doc = read("docs/WINDOWS.md")
+        for needle in ["WSL", "Rufus", "DD", "192.168.0.1", "build-image.ps1", "qemu-test.ps1"]:
+            self.assertIn(needle, doc, needle)
 
 
 

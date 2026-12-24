@@ -36,6 +36,8 @@ case "$cmd" in
         echo "  ./install.sh debian-services [--dry-run]"
         echo "  ./install.sh test"
         echo
+        echo "Из Windows (PowerShell): .\\windows\\build-image.ps1 — сборка в WSL; .\\windows\\qemu-test.ps1 — тест в QEMU; см. docs/WINDOWS.md"
+        echo
         echo "Быстрый старт (см. README.md):"
         echo "  ./install.sh detect && ./install.sh wizard && ./install.sh build"
         echo "  sudo ./install.sh write --image out/pc-router-...img.gz --device /dev/sdX"
