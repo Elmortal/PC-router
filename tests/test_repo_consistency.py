@@ -665,7 +665,8 @@ class TestDebianDesktopProfile(unittest.TestCase):
                        "install-debian-services.sh", "--dry-run",
                        "unmask hostapd", "DESKTOP_PASSWORD", "chpasswd",
                        "/sys/class/net/enp", "'wlo*'",
-                       "nmcli connection delete pc-router-uplink || true"):
+                       "nmcli connection delete pc-router-uplink || true",
+                       "WIFI_COUNTRY", "phy80211"):
             self.assertIn(needle, text)
         self.assertIn("DESKTOP.md", (ROOT / "README.md").read_text())
 
@@ -837,6 +838,36 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         self.assertIn("s.mode === 'debian'", html)
         self.assertIn("function fmtBytes", html)
         self.assertIn("traffic_totals", html)
+    def test_relay_info_from_frp_config(self):
+        import tempfile as _tf
+        mod = self._load_panel()
+        with _tf.NamedTemporaryFile("w", suffix=".toml", delete=False) as f:
+            f.write('serverAddr = "vps.example.com"\nserverPort = 7000\n'
+                    '[[proxies]]\nremotePort = 18123\n[[proxies]]\nremotePort = 18080\n')
+            path = f.name
+        old = mod.FRP_CONF
+        mod.FRP_CONF = path
+        try:
+            info = mod.relay_info()
+        finally:
+            mod.FRP_CONF = old
+        self.assertTrue(info["enabled"])
+        self.assertEqual(info["server"], "vps.example.com")
+        self.assertEqual(info["ha_remote_port"], "18123")
+        self.assertEqual(info["panel_remote_port"], "18080")
+
+    def test_wifi_info_has_uplink_ssid(self):
+        mod = self._load_panel()
+        w = mod.wifi_info()
+        self.assertIn("uplink_ssid", w)
+        self.assertIsInstance(w["uplink_ssid"], str)
+
+    def test_dashboard_hides_luci_system_links_on_debian(self):
+        html = (ROOT / "openwrt/files/www/pc-router.html").read_text()
+        self.assertIn('class="luci-link"', html)
+        self.assertIn('id="sys-update-note"', html)
+        self.assertIn('id="footer-luci"', html)
+
 
 
 if __name__ == "__main__":

@@ -116,14 +116,19 @@ def ap_ssid():
 
 def wifi_info():
     signal = ""
-    m = re.search(r"signal:\s*(-?\d+)\s*dBm", run_cmd(["iw", "dev", STA_IFACE, "link"]))
+    uplink_ssid = ""
+    link = run_cmd(["iw", "dev", STA_IFACE, "link"])
+    m = re.search(r"signal:\s*(-?\d+)\s*dBm", link)
     if m:
         signal = m.group(1)
+    m2 = re.search(r"^SSID:\s*(.+)$", link, re.M)
+    if m2:
+        uplink_ssid = m2.group(1).strip()
     clients = 0
     dump = run_cmd(["iw", "dev", AP_IFACE, "station", "dump"])
     if dump:
         clients = len(re.findall(r"^Station\s+[0-9a-fA-F:]+", dump, re.M))
-    return {"ap_ssid": ap_ssid(), "uplink_ssid": "", "signal_dbm": signal, "clients": clients}
+    return {"ap_ssid": ap_ssid(), "uplink_ssid": uplink_ssid, "signal_dbm": signal, "clients": clients}
 
 
 def dhcp_clients():
@@ -158,6 +163,29 @@ def docker_containers():
     if "filebrowser" not in names and port_open(8082):
         names.append("filebrowser")
     return names
+
+
+FRP_CONF = os.environ.get("PCR_FRP_CONF_FILE", "/etc/frp/frpc.toml")
+
+
+def relay_info():
+    """frp-релей Debian-профиля: конфиг пишет установщик в /etc/frp/frpc.toml
+    (порядок прокси: сначала HA, затем панель — как в установщике)."""
+    info = {"enabled": False, "server": "", "ha_remote_port": "", "panel_remote_port": ""}
+    try:
+        text = Path(FRP_CONF).read_text(errors="ignore")
+    except Exception:
+        return info
+    info["enabled"] = True
+    m = re.search(r'^\s*serverAddr\s*=\s*"([^"]+)"', text, re.M)
+    if m:
+        info["server"] = m.group(1)
+    ports = re.findall(r"remotePort\s*=\s*(\d+)", text)
+    if ports:
+        info["ha_remote_port"] = ports[0]
+    if len(ports) > 1:
+        info["panel_remote_port"] = ports[1]
+    return info
 
 
 def vpn_info():
@@ -230,7 +258,7 @@ def build_status():
             "traffic_stats": traffic_totals is not None and bool(traffic_totals["rx_bytes"] or traffic_totals["tx_bytes"]),
             "traffic_totals": traffic_totals,
             "upnp": False,
-            "relay": {"enabled": False, "server": "", "ha_remote_port": "", "panel_remote_port": ""},
+            "relay": relay_info(),
             "cloudflare_tunnel": Path(os.environ.get("PCR_CF_TOKEN_FILE", "/etc/cloudflared/token")).is_file()
             or Path(os.environ.get("PCR_CF_CONFIG_FILE", "/etc/cloudflared/config.yml")).is_file(),
             "tailscale": Path("/etc/tailscale/tailscaled.state").exists() or Path("/var/run/tailscale/tailscaled.sock").exists(),

@@ -115,11 +115,11 @@
     <div class="small" style="font-size:13px;color:var(--txt)" id="sys-info">…</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
       <button id="btn-refresh" type="button">Обновить статус</button>
-      <a href="/" style="align-self:center">LuCI — все настройки</a>
-      <a href="/cgi-bin/luci/admin/system/reboot" style="align-self:center">Перезагрузка</a>
-      <a href="/cgi-bin/luci/admin/system/flash" style="align-self:center">Обновление ПО</a>
+      <a href="/" class="luci-link" style="align-self:center">LuCI — все настройки</a>
+      <a href="/cgi-bin/luci/admin/system/reboot" class="luci-link" style="align-self:center">Перезагрузка</a>
+      <a href="/cgi-bin/luci/admin/system/flash" class="luci-link" style="align-self:center">Обновление ПО</a>
     </div>
-    <div class="small" style="margin-top:10px">Обновление с GitHub одной командой (SSH): <code>pc-router-update --system</code></div>
+    <div class="small" style="margin-top:10px" id="sys-update-note">Обновление с GitHub одной командой (SSH): <code>pc-router-update --system</code></div>
   </div>
 
   <div class="card">
@@ -134,7 +134,7 @@
 
 <footer>
   Панель читает статус локально на роутере (<code>/cgi-bin/pc-router-status.cgi?--json</code>) и не ходит в интернет.
-  Полные настройки — в LuCI. Документация по удалённому доступу — <code>docs/REMOTE_ACCESS.md</code> в репозитории.
+  <span id="footer-luci">Полные настройки — в LuCI.</span> Документация по удалённому доступу — <code>docs/REMOTE_ACCESS.md</code> в репозитории.
 </footer>
 
 <script>
@@ -270,6 +270,11 @@
     }
     var tws = $('tile-wifi-settings'); if(tws) tws.style.display = (s.mode === 'debian') ? 'none' : '';
     var ttq = $('tile-traffic-quick'); if(ttq) ttq.style.display = (s.mode === 'debian') ? 'none' : '';
+    if(s.mode === 'debian'){
+      document.querySelectorAll('.luci-link').forEach(function(el){ el.style.display = 'none'; });
+      var sun = $('sys-update-note'); if(sun) sun.style.display = 'none';
+      var fl = $('footer-luci'); if(fl) fl.style.display = 'none';
+    }
     if(svc.upnp) tile(list, 'UPnP', 'ok', 'для игр и приложений в LAN', null);
     if(svc.relay && svc.relay.enabled) tile(list, 'Релей frp (KeenDNS-аналог)', 'ok', (svc.relay.server||'') + ' · HA :' + (svc.relay.ha_remote_port||'') + ' · панель :' + (svc.relay.panel_remote_port||''), null);
     if(svc.cloudflare_tunnel) tile(list, 'Cloudflare Tunnel', 'ok', 'домен из Zero Trust → HA/панель (без VPS)', null);

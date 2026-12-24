@@ -81,6 +81,8 @@ sudo AP_SSID=PC-Router AP_PASSWORD='придумайте-пароль-8+симв
      ./scripts/debian-desktop/install-router-desktop.sh
 ```
 
+Если вы не в Нидерландах, перед `sudo` добавьте свои значения, например для России: `WIFI_COUNTRY=RU TIME_ZONE=Europe/Moscow` (регуляторный домен точки доступа и часовой пояс; по умолчанию NL и Europe/Amsterdam).
+
 Если интернет будет **по WiFi от главного роутера** (а не по кабелю),
 добавьте две переменные с именем и паролем вашей главной WiFi-сети:
 
