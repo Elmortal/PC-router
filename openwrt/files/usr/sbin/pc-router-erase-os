@@ -1,0 +1,214 @@
+#!/bin/sh
+# PC-router: стереть основную ОС (Windows) с диска — уже из запущенной OpenWrt.
+#
+# Сценарий: OpenWrt поставлена на второй диск (или на внутренний, Windows
+# осталась на своём), роутер работает — теперь от Windows можно избавиться:
+#     pc-router-erase-os --windows            # найти диск с Windows и стереть его
+#     pc-router-erase-os --device /dev/sda    # или указать диск явно
+#     pc-router-erase-os --windows --full     # полная перезапись всего диска нулями (медленно)
+#     pc-router-erase-os --windows --dry-run  # только показать план
+#
+# Что значит "стереть" по умолчанию: уничтожаются таблицы разделов GPT/MBR
+# (начало и конец диска) — Windows перестаёт загружаться и видеться системой,
+# восстанавливается только специальными средствами. Полная перезапись всего
+# диска нулями (--full) дополнительно затирает сами данные (долго на больших дисках).
+#
+# Защиты (все обязательны):
+#   * нельзя стереть диск, с которого загружена ЭТА OpenWrt (текущий корень);
+#   * нельзя стереть диск, на котором смонтировано хранилище /mnt/storage (там конфиг HA и файлы);
+#   * смонтированные разделы целевого диска сначала отмонтируются;
+#   * требуется ручное подтверждение точной фразой ERASE-<устройство>.
+set -u
+. /usr/libexec/pc-router/common.sh
+pcr_load_env
+
+DEVICE=""
+MODE_WINDOWS=0
+FULL=0
+DRY_RUN=0
+ASSUME_YES=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --device) DEVICE="${2:-}"; shift 2 ;;
+        --windows) MODE_WINDOWS=1; shift ;;
+        --full) FULL=1; shift ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        --yes) ASSUME_YES=1; shift ;;
+        -h|--help)
+            echo "Использование: pc-router-erase-os (--windows | --device /dev/sdX) [--full] [--yes] [--dry-run]"
+            echo "  --windows  найти диск с Windows (NTFS-разделы) и предложить стереть его"
+            echo "  --full     перезаписать весь диск нулями (медленно), без флага — только таблицы разделов"
+            exit 0 ;;
+        *) echo "Неизвестный аргумент: $1" >&2; exit 2 ;;
+    esac
+done
+
+# --- утилиты определения дисков ---
+disk_parent_of() {
+    # disk_parent_of /dev/sda2 -> sda ; /dev/nvme0n1p2 -> nvme0n1
+    local base p
+    base="$(basename "$1")"
+    p="$(basename "$(dirname "$(readlink -f "/sys/class/block/$base" 2>/dev/null || echo "/sys/class/block/$base")")" 2>/dev/null || true)"
+    if [ -z "$p" ] || [ "$p" = "block" ]; then
+        p="$(printf '%s' "$base" | sed 's/p\{0,1\}[0-9]*$//')"
+    fi
+    echo "$p"
+}
+
+root_disk_name() {
+    local src base
+    src="$(awk '$2=="/"{print $1; exit}' /proc/mounts 2>/dev/null || true)"
+    base="$(basename "$src" 2>/dev/null || true)"
+    [ -n "$base" ] && disk_parent_of "$src" || true
+}
+
+find_windows_disk() {
+    # Первый (по алфавиту) диск-родитель, у которого есть NTFS-раздел.
+    local part info fstype parent
+    for part in /sys/class/block/*; do
+        [ -e "$part/partition" ] || continue
+        part="$(basename "$part")"
+        case "$part" in loop*|ram*) continue ;; esac
+        info="$(blkid -o export "/dev/$part" 2>/dev/null || true)"
+        fstype="$(printf '%s\n' "$info" | sed -n 's/^TYPE=//p' | head -n1)"
+        if [ "$fstype" = "ntfs" ] || [ "$fstype" = "ntfs3" ]; then
+            parent="$(disk_parent_of "/dev/$part")"
+            # Диск текущей системы пропускаем: её стирание из неё же невозможно
+            [ "$parent" = "$(root_disk_name)" ] && continue
+            echo "$parent"
+            return 0
+        fi
+    done
+    return 1
+}
+
+list_disks() {
+    echo "Диски в системе:"
+    local b parent size model
+    for b in /sys/class/block/*; do
+        [ -e "$b/size" ] || continue
+        [ -e "$b/partition" ] && continue   # только диски целиком, не разделы
+        b="$(basename "$b")"
+        case "$b" in loop*|ram*) continue ;; esac
+        parent="$b"
+        size="$(cat "/sys/class/block/$b/size" 2>/dev/null || echo 0)"
+        size=$((size * 512 / 1024 / 1024))
+        model="$(cat "/sys/class/block/$b/device/model" 2>/dev/null || cat "/sys/class/block/$b/device/vendor" 2>/dev/null || echo '?')"
+        printf '  /dev/%s  %s МиБ  %s' "$b" "$size" "$model"
+        [ "$parent" = "$(root_disk_name)" ] && printf '  <-- ТЕКУЩАЯ СИСТЕМА (нельзя)'
+        echo
+    done
+}
+
+# --- выбор устройства ---
+if [ "$MODE_WINDOWS" = "1" ]; then
+    win_disk="$(find_windows_disk || true)"
+    if [ -z "$win_disk" ]; then
+        echo "Диск с Windows (NTFS) не найден. Список дисков:" >&2
+        list_disks >&2
+        exit 1
+    fi
+    DEVICE="/dev/$win_disk"
+    echo "Найдена основная ОС (Windows) на диске: $DEVICE"
+fi
+
+if [ -z "$DEVICE" ]; then
+    list_disks
+    echo
+    printf 'Введите устройство для стирания (например sda): '
+    read -r ans || ans=""
+    case "$ans" in
+        /dev/*) DEVICE="$ans" ;;
+        "") echo "Отмена." >&2; exit 2 ;;
+        *) DEVICE="/dev/$ans" ;;
+    esac
+fi
+
+dev_base="$(basename "$DEVICE")"
+echo "Целевой диск: $DEVICE"
+
+if [ "$DRY_RUN" = "1" ]; then
+    echo "[dry-run] План:"
+    lsblk "$DEVICE" 2>/dev/null || true
+    if [ "$FULL" = "1" ]; then
+        echo "  dd if=/dev/zero of=$DEVICE bs=4M conv=fsync   (полная перезапись)"
+    else
+        echo "  wipefs -a $DEVICE   (или dd: первые 34 сектора + последние 33 сектора)"
+    fi
+    echo "  sync"
+    echo "[dry-run] Больше ничего не выполняю. Реальное стирание потребует фразы: ERASE-$dev_base"
+    exit 0
+fi
+
+[ -b "$DEVICE" ] || { echo "Не блочное устройство: $DEVICE" >&2; exit 1; }
+
+# --- защиты ---
+cur_root="$(root_disk_name)"
+if [ -n "$cur_root" ] && [ "$dev_base" = "$cur_root" ]; then
+    echo "ОТКАЗ: $DEVICE — диск ТЕКУЩЕЙ работающей системы OpenWrt. Стирать его из неё же нельзя." >&2
+    echo "Если Windows стоит на этом же диске, а OpenWrt загружена с флешки — используйте из флешки pc-router-install-to-disk (она перепишет диск целиком)." >&2
+    exit 1
+fi
+
+# Диск хранилища (на нём /mnt/storage) — под абсолютным запретом
+storage_parent=""
+if grep -q " ${STORAGE_MOUNT:-/mnt/storage} " /proc/mounts 2>/dev/null; then
+    storage_src="$(awk -v m="${STORAGE_MOUNT:-/mnt/storage}" '$2==m{print $1; exit}' /proc/mounts)"
+    storage_parent="$(disk_parent_of "$storage_src")"
+    if [ "$dev_base" = "$storage_parent" ]; then
+        echo "ОТКАЗ: $DEVICE содержит хранилище $STORAGE_MOUNT (данные и конфиг Home Assistant). Сначала перенесите хранилище на другой диск." >&2
+        exit 1
+    fi
+fi
+
+# --- подтверждение ---
+required="ERASE-$dev_base"
+if [ "$ASSUME_YES" != "1" ]; then
+    echo
+    echo "ВНИМАНИЕ: диск $DEVICE будет стёрт. Если на нём Windows — она перестанет загружаться и все её данные на нём будут недоступны ОС."
+    [ "$FULL" = "1" ] && echo "Режим --full: весь диск будет перезаписан нулями (данные не восстановить обычными средствами)."
+    printf 'Для подтверждения введите точно "%s": ' "$required"
+    read -r confirm || confirm=""
+    if [ "$confirm" != "$required" ]; then
+        echo "Подтверждение не совпало — отмена." >&2
+        exit 2
+    fi
+fi
+
+# --- отмонтировать разделы целевого диска (но не хранилище — оно уже запрещено выше) ---
+for mp in $(awk -v d="$DEVICE" '$1 ~ "^"d {print $2}' /proc/mounts 2>/dev/null || true); do
+    echo "Отмонтирую $mp ..."
+    umount "$mp" 2>/dev/null || { echo "Не удалось отмонтировать $mp — прерываюсь." >&2; exit 1; }
+done
+
+# --- стирание ---
+total_sectors="$(cat "/sys/class/block/$dev_base/size" 2>/dev/null || echo 0)"
+echo "Стираю $DEVICE (секторов: $total_sectors, режим: $([ "$FULL" = "1" ] && echo full-zero || echo partition-tables))..."
+if [ "$FULL" = "1" ]; then
+    dd if=/dev/zero of="$DEVICE" bs=4M conv=fsync
+    rc=$?
+    sync
+else
+    if command -v wipefs >/dev/null 2>&1; then
+        wipefs -a "$DEVICE" || true
+        sync
+    fi
+    # Гарантированно вручную: первичная GPT (34 сектора) и бэкапная GPT в конце диска + MBR
+    dd if=/dev/zero of="$DEVICE" bs=512 count=34 conv=fsync 2>/dev/null || true
+    if [ "$total_sectors" -gt 100 ]; then
+        dd if=/dev/zero of="$DEVICE" bs=512 seek=$((total_sectors - 33)) count=33 conv=fsync 2>/dev/null || true
+    fi
+    sync
+    rc=0
+fi
+
+if [ "$rc" != "0" ]; then
+    echo "ОШИБКА стирания (код $rc) на $DEVICE" >&2
+    exit 1
+fi
+
+echo
+echo "Готово: $DEVICE очищен$([ "$FULL" = "1" ] && echo " (полная перезапись)" || echo " (уничтожены таблицы разделов — ОС с диска больше не загрузится)")..."
+echo "Рекомендуется перезагрузка: reboot"
+lsblk "$DEVICE" 2>/dev/null || true

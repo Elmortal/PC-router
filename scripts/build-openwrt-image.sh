@@ -85,6 +85,15 @@ mkdir -p "$OVERLAY_DIR/etc/pc-router"
 sed "s#__TIME_ZONE__#${TIME_ZONE:-Europe/Amsterdam}#g" homeassistant/configuration.yaml \
     > "$OVERLAY_DIR/etc/pc-router/homeassistant-configuration.yaml"
 
+# Информация о сборке — её читает pc-router-update --check/--system на устройстве
+{
+    echo "BUILD_OPENWRT_VERSION=$OPENWRT_VERSION"
+    echo "BUILD_GIT_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+    echo "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "BUILD_PROFILE=generic"
+    echo "BUILD_MODE=${PC_ROUTER_MODE:-unknown}"
+} > "$OVERLAY_DIR/etc/pc-router/build-info.env"
+
 # Права на исполняемые файлы в overlay (Image Builder копирует их как есть)
 find "$OVERLAY_DIR/etc/init.d" "$OVERLAY_DIR/etc/uci-defaults" "$OVERLAY_DIR/usr/sbin" "$OVERLAY_DIR/usr/libexec" "$OVERLAY_DIR/usr/lib/cgi-bin" "$OVERLAY_DIR/etc/hotplug.d" -type f -exec chmod +x {} + 2>/dev/null || true
 chmod 600 "$OVERLAY_DIR/etc/pc-router/secrets.env" 2>/dev/null || true

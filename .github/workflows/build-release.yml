@@ -1,0 +1,97 @@
+name: Build PC-router release image
+
+# Релизный образ собирается БЕЗ ваших домашних секретов: в нём общие
+# placeholder-пароли (см. шаг "Generic release config"). Это безопасно для
+# sysupgrade на УЖЕ настроенном устройстве: sysupgrade без -n сохраняет
+# установленные конфиги и пароли. А вот ставить такой образ с нуля на голый
+# диск можно — пароль root на нём задаётся при первом входе (LuCI/SSH в LAN).
+#
+# Публикация релиза — двумя способами:
+#   1) вручную: Actions -> "Build PC-router release image" -> Run workflow,
+#      указать тег (например v2026.12.24);
+#   2) пушем тега вида v*:  git tag v2026.12.24 && git push origin v2026.12.24
+#
+# На устройстве обновление:  pc-router-update --system
+# (скачает последний релиз этого репозитория, проверит sha256, выполнит sysupgrade)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релиза (например v2026.12.24)"
+        required: true
+        type: string
+      openwrt_version:
+        description: "Версия OpenWrt для сборки"
+        required: false
+        default: "24.10.2"
+        type: string
+      prerelease:
+        description: "Пометить как prerelease (их pc-router-update не увидит как latest)"
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Host dependencies for Image Builder
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq make curl tar zstd xz-utils perl gawk gzip coreutils ca-certificates rsync
+
+      - name: Cache OpenWrt downloads
+        uses: actions/cache@v4
+        with:
+          path: build/imagebuilder-work/downloads
+          key: imagebuilder-${{ inputs.openwrt_version || '24.10.2' }}
+
+      - name: Generic release config (NO personal secrets!)
+        run: |
+          UPLINK_SSID=MainRouter \
+          UPLINK_PASSWORD=mainrouter-default-pass \
+          AP_PASSWORD=pcrouter-default-pass \
+          ROOT_PASSWORD= \
+          SAMBA_PASSWORD= \
+          FILEBROWSER_ADMIN_PASSWORD= \
+          ./scripts/setup-wizard.sh --yes
+
+      - name: Build OpenWrt image
+        env:
+          OPENWRT_VERSION_INPUT: ${{ inputs.openwrt_version || '24.10.2' }}
+        run: ./scripts/build-openwrt-image.sh --version "$OPENWRT_VERSION_INPUT"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc-router-images
+          path: |
+            out/pc-router-*.img.gz
+            out/sha256sums.txt
+            out/pc-router-summary.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: "PC-router ${{ inputs.tag || github.ref_name }}"
+          prerelease: ${{ inputs.prerelease || false }}
+          generate_release_notes: true
+          files: |
+            out/pc-router-*.img.gz
+            out/sha256sums.txt
+            out/pc-router-summary.txt

@@ -201,6 +201,7 @@ class TestNetworkFirewall(unittest.TestCase):
             env = (out / "etc/pc-router/pc-router.env").read_text()
             self.assertIn("ENABLE_FLOW_OFFLOADING='1'", env)
             self.assertIn("CPU_GOVERNOR='performance'", env)
+            self.assertIn("UPDATE_GITHUB_REPO='Elmortal/PC-router'", env)
 
     def test_minidlna_config(self):
         cfg = base_cfg(ENABLE_DLNA="1")

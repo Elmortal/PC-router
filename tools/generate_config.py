@@ -66,6 +66,7 @@ DEFAULTS = {
     "CPU_GOVERNOR": "performance",
     "DISABLE_WIFI_POWERSAVE": "1",
     "HA_CPU_LIMIT": "",
+    "UPDATE_GITHUB_REPO": "Elmortal/PC-router",
     # --- секреты ---
     "UPLINK_PASSWORD": "",
     "AP_PASSWORD": "",
@@ -243,6 +244,9 @@ def validate(cfg: dict, *, require_upyplink_secret: bool = True) -> list:
         except ValueError as e:
             errors.append(f"UPLINK_SUBNET некорректна: {e}")
 
+    upd_repo = str(cfg.get("UPDATE_GITHUB_REPO", "")).strip()
+    if upd_repo and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", upd_repo):
+        errors.append(f"UPDATE_GITHUB_REPO должен быть вида owner/repo, получено {upd_repo!r}")
     mount = cfg.get("STORAGE_MOUNT", "/mnt/storage")
     if not str(mount).startswith("/mnt/"):
         errors.append(f"STORAGE_MOUNT должен быть под /mnt/, получено {mount!r}")
@@ -683,6 +687,7 @@ def summary_dict(cfg: dict) -> dict:
             "cpu_governor": cfg.get("CPU_GOVERNOR"),
             "wifi_powersave_disabled": truthy(cfg.get("DISABLE_WIFI_POWERSAVE", "1")),
             "ha_cpu_limit": cfg.get("HA_CPU_LIMIT") or None,
+            "update_github_repo": cfg.get("UPDATE_GITHUB_REPO"),
             "main_router": {"gateway": cfg.get("LAN_GATEWAY"), "subnet": cfg.get("UPLINK_SUBNET")},
         },
         "storage_mount": cfg.get("STORAGE_MOUNT"),
