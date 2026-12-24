@@ -85,6 +85,11 @@ start_homeassistant() {
     dir="$(pcr_ha_config_dir)"
     seed_ha_config
     pull_if_missing "$PCR_HA_IMAGE" "$UPDATE_FLAG"
+    # Лимит CPU контейнеру HA (если задан): защищает NAT от пиков recorder/обновлений
+    # на слабых CPU. Пустая строка = без лимита; $ha_cpu_arg в docker run ниже
+    # намеренно без кавычек (word splitting, ash-совместимо).
+    ha_cpu_arg=""
+    [ -n "${HA_CPU_LIMIT:-}" ] && ha_cpu_arg="--cpus=$HA_CPU_LIMIT"
     state="$(pcr_container_state homeassistant)"
     if [ -n "$state" ]; then
         # Если хранилище появилось позже и HA стартовал с fallback — мигрируем
@@ -108,6 +113,7 @@ start_homeassistant() {
             --privileged \
             --hostname pc-router \
             -e "TZ=${TIME_ZONE:-Europe/Amsterdam}" \
+            $ha_cpu_arg \
             -v "$dir:/config" \
             -v /run/dbus:/run/dbus:ro \
             -v /etc/localtime:/etc/localtime:ro \

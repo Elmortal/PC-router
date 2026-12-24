@@ -38,9 +38,12 @@ FB_IMAGE="filebrowser/filebrowser:latest"
 MQTT_IMAGE="eclipse-mosquitto:2"
 Z2M_IMAGE="koenkk/zigbee2mqtt:latest"
 HA_CONFIG="$STORAGE_PATH/homeassistant/config"
+HA_CPU_LIMIT="${HA_CPU_LIMIT:-}"
 
 gen_units() {
     local dest="$1"
+    local ha_cpu_arg=""
+    [ -n "$HA_CPU_LIMIT" ] && ha_cpu_arg="--cpus=$HA_CPU_LIMIT"
     mkdir -p "$dest"
     cat > "$dest/pc-router-homeassistant.service" <<EOF
 [Unit]
@@ -52,7 +55,7 @@ Requires=docker.service
 [Service]
 User=root
 ExecStartPre=-/usr/bin/docker rm -f homeassistant
-ExecStart=/usr/bin/docker run --rm --name homeassistant --network host --privileged --hostname pc-router -e TZ=$TIME_ZONE -v $HA_CONFIG:/config -v /run/dbus:/run/dbus:ro -v /etc/localtime:/etc/localtime:ro $HA_IMAGE
+ExecStart=/usr/bin/docker run --rm --name homeassistant --network host --privileged $ha_cpu_arg --hostname pc-router -e TZ=$TIME_ZONE -v $HA_CONFIG:/config -v /run/dbus:/run/dbus:ro -v /etc/localtime:/etc/localtime:ro $HA_IMAGE
 ExecStop=/usr/bin/docker stop homeassistant
 Restart=always
 RestartSec=10

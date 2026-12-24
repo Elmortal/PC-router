@@ -68,6 +68,16 @@ class TestValidate(unittest.TestCase):
         self.assertTrue(any("пересекается" in e for e in errs), errs)
         self.assertEqual(gen.validate(base_cfg(UPLINK_SUBNET="192.168.1.0/24")), [])
 
+    def test_bridged_default_gateway_must_match_lan_subnet(self):
+        # Дефолт: LAN 192.168.5.1 + шлюз 192.168.0.1 — для bridged некогерентно и должно ругаться
+        errs = gen.validate(base_cfg(PC_ROUTER_MODE="bridged"))
+        self.assertTrue(any("LAN_GATEWAY" in e for e in errs), errs)
+        # А в routed тот же дефолт валиден (шлюз там не используется для LAN)
+        self.assertEqual(gen.validate(base_cfg()), [])
+        # Корректный bridged под главный роутер 192.168.0.1:
+        ok = base_cfg(PC_ROUTER_MODE="bridged", LAN_IP="192.168.0.2", LAN_GATEWAY="192.168.0.1")
+        self.assertEqual(gen.validate(ok), [])
+
     def test_bad_uplink_channel_rejected(self):
         errs = gen.validate(base_cfg(UPLINK_CHANNEL="abc"))
         self.assertTrue(any("UPLINK_CHANNEL" in e for e in errs), errs)
@@ -128,10 +138,11 @@ class TestNetworkFirewall(unittest.TestCase):
         self.assertNotIn("dhcpv6", wwan_section)
 
     def test_bridged_network_dhcp_and_alias(self):
-        n = gen.gen_network(base_cfg(PC_ROUTER_MODE="bridged"))
+        # alias-вариант — только при пустом LAN_GATEWAY; с дефолтным 192.168.0.1 bridged статичен
+        n = gen.gen_network(base_cfg(PC_ROUTER_MODE="bridged", LAN_GATEWAY=""))
         self.assertIn("option proto 'dhcp'", n)
         self.assertIn("config interface 'lan_alias'", n)
-        d = gen.gen_dhcp(base_cfg(PC_ROUTER_MODE="bridged"))
+        d = gen.gen_dhcp(base_cfg(PC_ROUTER_MODE="bridged", LAN_GATEWAY=""))
         self.assertIn("option ignore '1'", d)
 
     def test_wired_network_has_wan_metric_priority(self):
@@ -162,6 +173,34 @@ class TestNetworkFirewall(unittest.TestCase):
         self.assertIn("option src 'wan'", seg)
         self.assertNotIn("option dest 'lan'", seg)  # INPUT-правило для локальных сервисов
         self.assertIn("8123", seg)
+
+    def test_flow_offloading_toggle(self):
+        self.assertIn("option flow_offloading '1'", gen.gen_firewall(base_cfg()))
+        off = gen.gen_firewall(base_cfg(ENABLE_FLOW_OFFLOADING="0"))
+        self.assertNotIn("flow_offloading '1'", off)
+
+    def test_uplink_band_separate_radio(self):
+        # Вторая карта: аплинк 5 ГГц на канале 149, AP на 36 — радиосекции разные
+        w = gen.gen_wireless(base_cfg(WIFI_RADIO_FOR_STA="radio1", UPLINK_BAND="5", UPLINK_CHANNEL="149"))
+        self.assertEqual(w.count("config wifi-device"), 2)
+        self.assertIn("option channel '149'", w)
+        self.assertIn("option channel '36'", w)
+        # Одна карта: секция одна, UPLINK_BAND игнорируется (канал общий с AP)
+        w1 = gen.gen_wireless(base_cfg(UPLINK_BAND="2.4", UPLINK_CHANNEL="6"))
+        self.assertEqual(w1.count("config wifi-device"), 1)
+
+    def test_summary_has_main_router_and_performance(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            gen.write_outputs(base_cfg(), out)
+            sj = json.loads((out / "etc/pc-router/summary.json").read_text())
+            self.assertEqual(sj["performance"]["main_router"]["gateway"], "192.168.0.1")
+            self.assertEqual(sj["performance"]["main_router"]["subnet"], "192.168.0.0/24")
+            self.assertTrue(sj["performance"]["flow_offloading"])
+            self.assertEqual(sj["performance"]["cpu_governor"], "performance")
+            env = (out / "etc/pc-router/pc-router.env").read_text()
+            self.assertIn("ENABLE_FLOW_OFFLOADING='1'", env)
+            self.assertIn("CPU_GOVERNOR='performance'", env)
 
     def test_minidlna_config(self):
         cfg = base_cfg(ENABLE_DLNA="1")

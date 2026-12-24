@@ -38,9 +38,14 @@ LAN_IP="${LAN_IP:-192.168.5.1}"
 LAN_NETMASK="${LAN_NETMASK:-255.255.255.0}"
 LAN_DHCP_START="${LAN_DHCP_START:-100}"
 LAN_DHCP_LIMIT="${LAN_DHCP_LIMIT:-150}"
-LAN_GATEWAY="${LAN_GATEWAY:-}"
-UPLINK_SUBNET="${UPLINK_SUBNET:-}"
+LAN_GATEWAY="${LAN_GATEWAY:-192.168.0.1}"
+UPLINK_SUBNET="${UPLINK_SUBNET:-192.168.0.0/24}"
 UPLINK_CHANNEL="${UPLINK_CHANNEL:-auto}"
+UPLINK_BAND="${UPLINK_BAND:-auto}"
+ENABLE_FLOW_OFFLOADING="${ENABLE_FLOW_OFFLOADING:-1}"
+CPU_GOVERNOR="${CPU_GOVERNOR:-performance}"
+DISABLE_WIFI_POWERSAVE="${DISABLE_WIFI_POWERSAVE:-1}"
+HA_CPU_LIMIT="${HA_CPU_LIMIT:-}"
 ETH_LAN="${ETH_LAN:-eth0}"
 ETH_WAN="${ETH_WAN:-}"
 AP_SSID="${AP_SSID:-PC-Router}"
@@ -77,7 +82,7 @@ load_existing() {
 # поэтому окружение мы уже сохранили выше, а load_existing применяем только
 # для ключей, которые в окружении пусты. Упрощение: грузим файлы до вопросов,
 # но значения из окружения восстанавливаем после.
-ENV_KEPT="$(env | grep -E '^(PC_ROUTER_MODE|TIME_ZONE|LAN_IP|LAN_GATEWAY|UPLINK_SUBNET|UPLINK_CHANNEL|UPLINK_SSID|UPLINK_PASSWORD|AP_SSID|AP_PASSWORD|ROOT_PASSWORD|SAMBA_USER|SAMBA_PASSWORD|FILEBROWSER_ADMIN_USER|FILEBROWSER_ADMIN_PASSWORD|ETH_LAN|ETH_WAN|WIFI_BAND|WIFI_RADIO_FOR_AP|WIFI_RADIO_FOR_STA|STORAGE_DEVICE|STORAGE_MOUNT|ENABLE_SAMBA|ENABLE_NFS|ENABLE_DLNA|ENABLE_FILEBROWSER|ENABLE_HOMEASSISTANT|ENABLE_ZIGBEE2MQTT)=' || true)"
+ENV_KEPT="$(env | grep -E '^(PC_ROUTER_MODE|TIME_ZONE|LAN_IP|LAN_GATEWAY|UPLINK_SUBNET|UPLINK_CHANNEL|UPLINK_BAND|UPLINK_SSID|UPLINK_PASSWORD|AP_SSID|AP_PASSWORD|ROOT_PASSWORD|SAMBA_USER|SAMBA_PASSWORD|FILEBROWSER_ADMIN_USER|FILEBROWSER_ADMIN_PASSWORD|ETH_LAN|ETH_WAN|WIFI_BAND|WIFI_RADIO_FOR_AP|WIFI_RADIO_FOR_STA|STORAGE_DEVICE|STORAGE_MOUNT|ENABLE_SAMBA|ENABLE_NFS|ENABLE_DLNA|ENABLE_FILEBROWSER|ENABLE_HOMEASSISTANT|ENABLE_ZIGBEE2MQTT|ENABLE_FLOW_OFFLOADING|CPU_GOVERNOR|DISABLE_WIFI_POWERSAVE|HA_CPU_LIMIT)=' || true)"
 if [ -f "$CONFIG_FILE" ]; then load_existing "$CONFIG_FILE"; fi
 if [ -f "$SECRETS_FILE" ]; then load_existing "$SECRETS_FILE"; fi
 if [ -n "$ENV_KEPT" ]; then eval "$ENV_KEPT"; fi
@@ -154,14 +159,25 @@ if [ "$NONINTERACTIVE" -eq 0 ]; then
     esac
 fi
 
+# Подгонка под основной роутер владельца 192.168.0.1 / 192.168.0.0/24:
+# в bridged управляющий IP обязан быть свободным адресом той же подсети.
+if [ "$PC_ROUTER_MODE" = "bridged" ]; then
+    if [ "${LAN_IP:-}" = "192.168.5.1" ]; then
+        LAN_IP="192.168.0.2"
+        echo "Режим bridged: управляющий IP по умолчанию 192.168.0.2 (сеть главного роутера 192.168.0.0/24, шлюз 192.168.0.1)"
+    fi
+    [ -n "${LAN_GATEWAY:-}" ] || LAN_GATEWAY="192.168.0.1"
+    [ -n "${UPLINK_SUBNET:-}" ] || UPLINK_SUBNET="192.168.0.0/24"
+fi
+
 ask TIME_ZONE "Часовой пояс Home Assistant" "$TIME_ZONE"
 ask LAN_IP "IP этого роутера в его LAN" "$LAN_IP"
 if [ "$PC_ROUTER_MODE" = "bridged" ] && [ "$NONINTERACTIVE" -eq 0 ]; then
     echo "Для bridged: LAN_IP должен быть свободным адресом в подсети главного роутера."
-    ask LAN_GATEWAY "IP главного роутера (шлюз; пусто — управляющий IP алиасом)" "${LAN_GATEWAY:-}"
+    ask LAN_GATEWAY "IP главного роутера (шлюз; пусто — управляющий IP алиасом)" "${LAN_GATEWAY:-192.168.0.1}"
 fi
 if [ "$NONINTERACTIVE" -eq 0 ]; then
-    ask UPLINK_SUBNET "Подсеть главного роутера, если известна, напр. 192.168.1.0/24 (пусто — пропустить)" "${UPLINK_SUBNET:-}"
+    ask UPLINK_SUBNET "Подсеть главного роутера" "${UPLINK_SUBNET:-192.168.0.0/24}"
 fi
 ask ETH_LAN "Ethernet-порт LAN (куда подключать устройства кабелем)" "$ETH_LAN"
 if [ "$PC_ROUTER_MODE" = "wired" ]; then
@@ -183,6 +199,9 @@ if [ "$NONINTERACTIVE" -eq 0 ]; then
     ask WIFI_RADIO_FOR_STA "Радио аплинка (STA)" "$WIFI_RADIO_FOR_STA"
     if [ "$PC_ROUTER_MODE" != "wired" ]; then
         ask UPLINK_CHANNEL "Канал главного роутера (auto или номер; при одной карте важен)" "${UPLINK_CHANNEL:-auto}"
+        if [ "${WIFI_RADIO_FOR_STA:-radio0}" != "${WIFI_RADIO_FOR_AP:-radio0}" ]; then
+            ask UPLINK_BAND "Диапазон аплинка (вторая карта): 5, 2.4 или auto" "${UPLINK_BAND:-auto}"
+        fi
     fi
 fi
 ask_secret ROOT_PASSWORD "Пароль root для OpenWrt (LuCI/SSH; пусто — зададите при первом входе)"
@@ -197,6 +216,11 @@ if [ "$ENABLE_FILEBROWSER" = "1" ]; then
     ask_secret FILEBROWSER_ADMIN_PASSWORD "Пароль администратора File Browser (пусто — создадите при первом входе)"
 fi
 ask_yesno ENABLE_HOMEASSISTANT "Включить Home Assistant (умный дом, порт 8123)" "1"
+ask_yesno ENABLE_FLOW_OFFLOADING "Скорость: fast-path NAT (flow offloading)" "1"
+ask CPU_GOVERNOR "Губернатор CPU (performance — быстрее, powersave — экономичнее)" "${CPU_GOVERNOR:-performance}"
+if [ "$ENABLE_HOMEASSISTANT" = "1" ] && [ "$NONINTERACTIVE" -eq 0 ]; then
+    ask HA_CPU_LIMIT "Лимит CPU контейнеру Home Assistant, напр. 1.5 (пусто — без лимита)" "${HA_CPU_LIMIT:-}"
+fi
 ask_yesno ENABLE_ZIGBEE2MQTT "Включить Zigbee2MQTT + MQTT (нужен USB Zigbee-координатор)" "0"
 ask_yesno ENABLE_NFS "Включить NFS-шаринг хранилища" "0"
 ask_yesno ENABLE_DLNA "Включить DLNA (медиа с диска на телевизоры)" "0"
@@ -204,7 +228,7 @@ ask_yesno ENABLE_DLNA "Включить DLNA (медиа с диска на те
 # --- запись файлов (значения через %q — безопасно для source и для глаз) ---
 {
     echo "# Сгенерировано scripts/setup-wizard.sh — не секретная часть конфигурации"
-    for k in PC_ROUTER_MODE TIME_ZONE WIFI_COUNTRY LAN_IP LAN_GATEWAY UPLINK_SUBNET UPLINK_CHANNEL LAN_NETMASK LAN_DHCP_START LAN_DHCP_LIMIT \
+    for k in PC_ROUTER_MODE TIME_ZONE WIFI_COUNTRY LAN_IP LAN_GATEWAY UPLINK_SUBNET UPLINK_CHANNEL UPLINK_BAND ENABLE_FLOW_OFFLOADING CPU_GOVERNOR DISABLE_WIFI_POWERSAVE HA_CPU_LIMIT LAN_NETMASK LAN_DHCP_START LAN_DHCP_LIMIT \
              ETH_LAN ETH_WAN AP_SSID UPLINK_SSID WIFI_RADIO_FOR_AP WIFI_RADIO_FOR_STA \
              WIFI_BAND WIFI_CHANNEL WIFI_HTMODE STORAGE_DEVICE STORAGE_MOUNT \
              ENABLE_SAMBA ENABLE_NFS ENABLE_DLNA ENABLE_FILEBROWSER ENABLE_HOMEASSISTANT ENABLE_ZIGBEE2MQTT; do

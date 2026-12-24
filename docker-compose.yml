@@ -15,6 +15,7 @@ x-ha-common: &ha-common
   network_mode: host
   privileged: true
   hostname: pc-router
+  # cpus: "${HA_CPU_LIMIT:-}"  # при HA_CPU_LIMIT=1.5 раскомментируйте: защищает NAT от пиков HA
   environment:
     - TZ=${TIME_ZONE:-Europe/Amsterdam}
   volumes:

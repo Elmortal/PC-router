@@ -177,6 +177,9 @@ gen_fstab
 [ -x /etc/init.d/minidlna ] && pcr_is_enabled ENABLE_DLNA && /etc/init.d/minidlna enable 2>/dev/null || true
 [ -x /etc/init.d/avahi-daemon ] && pcr_is_enabled ENABLE_HOMEASSISTANT && /etc/init.d/avahi-daemon enable 2>/dev/null || true
 [ -x /etc/init.d/pc-router-storage ] && /etc/init.d/pc-router-storage enable 2>/dev/null || true
+[ -x /etc/init.d/pc-router-tune ] && /etc/init.d/pc-router-tune enable 2>/dev/null || true
+# Применить тюнинг сразу при первом запуске (служба повторит при каждой загрузке)
+pcr_is_enabled DISABLE_WIFI_POWERSAVE && pcr_apply_performance_tuning || true
 [ -x /etc/init.d/homeassistant ] && (pcr_is_enabled ENABLE_HOMEASSISTANT || pcr_is_enabled ENABLE_FILEBROWSER || pcr_is_enabled ENABLE_ZIGBEE2MQTT) \
     && /etc/init.d/homeassistant enable 2>/dev/null || true
 

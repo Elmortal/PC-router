@@ -56,9 +56,16 @@ DEFAULTS = {
     "ENABLE_FILEBROWSER": "0",
     "ENABLE_HOMEASSISTANT": "0",
     "ENABLE_ZIGBEE2MQTT": "0",
+    # Основной роутер владельца: 192.168.0.1 / 192.168.0.0/24 (менять его адрес НЕ нужно)
     "UPLINK_CHANNEL": "auto",
-    "UPLINK_SUBNET": "",
-    "LAN_GATEWAY": "",
+    "UPLINK_SUBNET": "192.168.0.0/24",
+    "LAN_GATEWAY": "192.168.0.1",
+    "UPLINK_BAND": "auto",
+    # Скорость: fast-path NAT, губернатор CPU, WiFi без энергосбережения, лимит CPU контейнеру HA
+    "ENABLE_FLOW_OFFLOADING": "1",
+    "CPU_GOVERNOR": "performance",
+    "DISABLE_WIFI_POWERSAVE": "1",
+    "HA_CPU_LIMIT": "",
     # --- секреты ---
     "UPLINK_PASSWORD": "",
     "AP_PASSWORD": "",
@@ -205,16 +212,34 @@ def validate(cfg: dict, *, require_upyplink_secret: bool = True) -> list:
                 errors.append(f"UPLINK_CHANNEL вне диапазона: {uch}")
         except ValueError:
             errors.append(f"UPLINK_CHANNEL должен быть auto или числом: {up_channel!r}")
+    up_band = str(cfg.get("UPLINK_BAND", "auto")).strip().lower()
+    if up_band not in ("5", "2.4", "2g", "5g", "auto"):
+        errors.append(f"UPLINK_BAND должен быть 5, 2.4 или auto, получено {up_band!r}")
     if cfg.get("LAN_GATEWAY"):
         try:
             ipaddress.ip_address(cfg["LAN_GATEWAY"])
         except ValueError:
             errors.append(f"LAN_GATEWAY должен быть IPv4-адресом: {cfg['LAN_GATEWAY']!r}")
+    # Bridged со статическим шлюзом осмыслен, только если LAN_IP и LAN_GATEWAY —
+    # адреса одной (главной) подсети: иначе шлюз недостижим и сеть не поднимется.
+    if mode == "bridged" and cfg.get("LAN_GATEWAY") and net is not None:
+        try:
+            gw = ipaddress.ip_address(cfg["LAN_GATEWAY"])
+            if gw not in net:
+                errors.append(
+                    f"Режим bridged: LAN_GATEWAY {gw} не входит в подсеть LAN_IP/LAN_NETMASK ({net}). "
+                    f"Для главного роутера 192.168.0.1 укажите LAN_IP свободным адресом той же подсети, "
+                    f"например 192.168.0.2 при LAN_NETMASK 255.255.255.0 (или очистите LAN_GATEWAY для alias-варианта)."
+                )
+            if str(gw) == str(cfg["LAN_IP"]):
+                errors.append("LAN_IP совпадает с LAN_GATEWAY — укажите другой свободный адрес для PC-router")
+        except ValueError:
+            pass  # некорректный IP уже reported выше
     if cfg.get("UPLINK_SUBNET"):
         try:
             up_net = ipaddress.ip_network(cfg["UPLINK_SUBNET"], strict=False)
-            if net is not None and up_net.overlaps(net):
-                errors.append(f"LAN ({net}) пересекается с подсетью главного роутера UPLINK_SUBNET={up_net} — в routed-режиме выберите другую LAN_IP")
+            if mode != "bridged" and net is not None and up_net.overlaps(net):
+                errors.append(f"LAN ({net}) пересекается с подсетью главного роутера UPLINK_SUBNET={up_net} — в routed-режиме выберите другую LAN_IP; в bridged это допустимо только если LAN полностью внутри подсети главного роутера")
         except ValueError as e:
             errors.append(f"UPLINK_SUBNET некорректна: {e}")
 
@@ -255,6 +280,25 @@ def wifi_band_htmode(cfg: dict):
 
 
 
+
+def uplink_band_htmode_channel(cfg: dict):
+    """(band, htmode, channel) для СТАНЦИИ аплинка отдельной второй радиокарты.
+
+    При одной радиоточке станция делит band/channel с AP (см. wifi_band_htmode),
+    эта функция используется только когда STA на radio1: тогда аплинк можно
+    держать на своём канале/диапазоне (ключ к скорости репитера).
+    """
+    band_raw = str(cfg.get("UPLINK_BAND", "auto")).strip().lower()
+    if band_raw in ("2.4", "2g"):
+        band, ht, default_ch = "2g", "HT20", "6"
+    elif band_raw in ("5", "5g"):
+        band, ht, default_ch = "5g", "VHT80", "149"
+    else:  # auto — тот же диапазон, что и у AP
+        return wifi_band_htmode(cfg)
+    up_ch = str(cfg.get("UPLINK_CHANNEL", "auto")).strip().lower()
+    channel = up_ch if up_ch.isdigit() else default_ch
+    return band, ht, channel
+
 def wifi_encryption_lines(password: str) -> str:
     """Строки encryption/key для wifi-iface. Пустой пароль = открытая сеть (none)."""
     if password:
@@ -271,24 +315,27 @@ def gen_wireless(cfg: dict) -> str:
     wds_sta = "\toption wds '1'\n" if mode == "bridged" else ""
     country = cfg.get("WIFI_COUNTRY") or "NL"
 
-    def device_section(radio):
+    up_band, up_htmode, up_channel = uplink_band_htmode_channel(cfg)
+    same_radio = ap_radio == sta_radio
+
+    def device_section(radio, b, h, c):
         return (
             f"config wifi-device '{radio}'\n"
             f"\toption type 'mac80211'\n"
-            f"\toption channel '{channel}'\n"
-            f"\toption band '{band}'\n"
-            f"\toption htmode '{htmode}'\n"
+            f"\toption channel '{c}'\n"
+            f"\toption band '{b}'\n"
+            f"\toption htmode '{h}'\n"
             f"\toption country '{country}'\n"
             f"\toption disabled '0'\n"
         )
 
     parts = []
-    # Уникальные радио в порядке AP, STA
-    seen = []
-    for r in (ap_radio, sta_radio):
-        if r not in seen:
-            seen.append(r)
-            parts.append(device_section(r))
+    # Одна радиоточка: параметры только AP (STA делит канал/диапазон с AP физически).
+    # Две радио: STA-радио получает СВОИ band/htmode/channel аплинка — это даёт
+    # почти полную скорость репитера при непересекающихся каналах (напр. AP 36, STA 149).
+    parts.append(device_section(ap_radio, band, htmode, channel))
+    if not same_radio:
+        parts.append(device_section(sta_radio, up_band, up_htmode, up_channel))
     parts.append(
         "config wifi-iface 'ap'\n"
         f"\toption device '{ap_radio}'\n"
@@ -297,6 +344,7 @@ def gen_wireless(cfg: dict) -> str:
         f"\toption ssid {uci_quote(cfg.get('AP_SSID',''))}\n"
         + wifi_encryption_lines(cfg.get('AP_PASSWORD',''))
         + "\toption isolate '0'\n"
+        + "\toption wmm '1'\n"
         + wds_ap
     )
     if mode != "wired" or cfg.get("UPLINK_SSID"):
@@ -308,6 +356,7 @@ def gen_wireless(cfg: dict) -> str:
             f"\toption ssid {uci_quote(cfg.get('UPLINK_SSID',''))}\n"
             + wifi_encryption_lines(cfg.get('UPLINK_PASSWORD',''))
             + wds_sta
+            + "\toption wmm '1'\n"
             + "\toption disabled '0'\n"
         )
     # если AP и STA на разных радио — второму радио тоже нужен разумный band/channel (уже есть)
@@ -451,15 +500,19 @@ def gen_dhcp(cfg: dict) -> str:
 
 def gen_firewall(cfg: dict) -> str:
     mode = cfg["PC_ROUTER_MODE"]
+    flow_lines = ""
+    if truthy(cfg.get("ENABLE_FLOW_OFFLOADING", "1")):
+        # Fast-path через flowtable: NAT для установленных соединений идёт мимо
+        # полного netfilter-обхода — на слабом CPU это главный прирост скорости.
+        flow_lines = "\toption flow_offloading '1'\n\toption flow_offloading_hw '1'\n"
     parts = [
         "config defaults\n"
         "\toption syn_flood '1'\n"
         "\toption input 'REJECT'\n"
         "\toption output 'ACCEPT'\n"
         "\toption forward 'REJECT'\n"
-        "\toption flow_offloading '1'\n"
-        "\toption flow_offloading_hw '1'\n"
-        "\toption fullcone '0'\n",
+        + flow_lines
+        + "\toption fullcone '0'\n",
         "config zone\n"
         "\toption name 'lan'\n"
         "\tlist network 'lan'\n"
@@ -624,6 +677,14 @@ def summary_dict(cfg: dict) -> dict:
             "band_htmode_channel": "/".join(wifi_band_htmode(cfg)),
         },
         "ethernet": {"lan": cfg.get("ETH_LAN"), "wan": cfg.get("ETH_WAN") or None},
+        "uplink_radio_params": "/".join(uplink_band_htmode_channel(cfg)) if cfg.get("WIFI_RADIO_FOR_AP") != cfg.get("WIFI_RADIO_FOR_STA") else "same radio as AP",
+        "performance": {
+            "flow_offloading": truthy(cfg.get("ENABLE_FLOW_OFFLOADING", "1")),
+            "cpu_governor": cfg.get("CPU_GOVERNOR"),
+            "wifi_powersave_disabled": truthy(cfg.get("DISABLE_WIFI_POWERSAVE", "1")),
+            "ha_cpu_limit": cfg.get("HA_CPU_LIMIT") or None,
+            "main_router": {"gateway": cfg.get("LAN_GATEWAY"), "subnet": cfg.get("UPLINK_SUBNET")},
+        },
         "storage_mount": cfg.get("STORAGE_MOUNT"),
         "storage_device": cfg.get("STORAGE_DEVICE"),
         "services": {

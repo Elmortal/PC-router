@@ -59,7 +59,9 @@ class TestShellSyntax(unittest.TestCase):
                     "tools/generate_config.py",
                     "openwrt/files/etc/init.d/homeassistant",
                     "openwrt/files/etc/init.d/pc-router-storage",
-                    "openwrt/files/usr/sbin/pc-router-status"]:
+                    "openwrt/files/usr/sbin/pc-router-status",
+                    "openwrt/files/usr/sbin/pc-router-speed",
+                    "openwrt/files/etc/init.d/pc-router-tune"]:
             mode = os.stat(ROOT / rel).st_mode
             self.assertTrue(mode & stat.S_IXUSR, f"{rel} не исполняемый")
 
@@ -83,12 +85,17 @@ class TestWizardAndBuildDryRun(unittest.TestCase):
                 "UPLINK_SSID": "MainRouter", "UPLINK_PASSWORD": "mainpassword123",
                 "AP_PASSWORD": "pcrouterpass123", "ROOT_PASSWORD": "rootpassword123",
                 "SAMBA_PASSWORD": "sambapass123", "FILEBROWSER_ADMIN_PASSWORD": "fbpassword123",
+                "HA_CPU_LIMIT": "1.5",
             }
             r = run(["bash", "scripts/setup-wizard.sh", "--yes", "--config", str(cfg), "--secrets", str(sec)], env=env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             self.assertTrue(cfg.exists())
             self.assertEqual(oct(os.stat(sec).st_mode)[-3:], "600")
             self.assertNotIn("mainpassword123", cfg.read_text())
+            cfg_text = cfg.read_text()
+            self.assertIn("LAN_GATEWAY=192.168.0.1", cfg_text)   # под главный роутер владельца
+            self.assertIn("UPLINK_SUBNET=192.168.0.0/24", cfg_text)
+            self.assertIn("HA_CPU_LIMIT=1.5", cfg_text)
             self.assertIn("mainpassword123", sec.read_text())
             # build dry-run по этому конфигу собирает overlay
             out = Path(td) / "out"
@@ -140,12 +147,13 @@ class TestDebianDryRun(unittest.TestCase):
             # OUT_DIR скрипта фиксирован (build/debian-services в репо) — проверяем там,
             # но запускаем с подставным storage path.
             r = run(["bash", "scripts/install-debian-services.sh", "--dry-run",
-                     "--storage", "/data/pc-router", "--enable-zigbee"])
+                     "--storage", "/data/pc-router", "--enable-zigbee"], env={"HA_CPU_LIMIT": "1.5"})
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             units = ROOT / "build/debian-services"
             ha = (units / "pc-router-homeassistant.service").read_text()
             self.assertIn("ghcr.io/home-assistant/home-assistant:stable", ha)
             self.assertIn("/data/pc-router/homeassistant/config:/config", ha)
+            self.assertIn("--cpus=1.5", ha)
             fb = (units / "pc-router-filebrowser.service").read_text()
             self.assertIn("8082:80", fb)
             self.assertIn("filebrowser/filebrowser:latest", fb)
@@ -201,6 +209,18 @@ class TestOverlayAndDocs(unittest.TestCase):
         st_init = read("openwrt/files/etc/init.d/pc-router-storage")
         self.assertIn("START=40", st_init)
 
+    def test_performance_tuning_present(self):
+        tune = read("openwrt/files/etc/init.d/pc-router-tune")
+        self.assertIn("START=70", tune)
+        self.assertIn("pcr_apply_performance_tuning", tune)
+        common = read("openwrt/files/usr/libexec/pc-router/common.sh")
+        self.assertIn("set power_save off", common)
+        self.assertIn("scaling_governor", common)
+        self.assertIn("nf_conntrack_max", common)
+        speed = read("openwrt/files/usr/sbin/pc-router-speed")
+        self.assertIn("--iperf", speed)
+        self.assertIn("iwinfo", speed)
+
     def test_dashboard_links(self):
         html = read("openwrt/files/www/pc-router.html")
         self.assertIn("8123", html)
@@ -246,7 +266,7 @@ class TestOnDeviceServicesSimulation(unittest.TestCase):
                 f"TIME_ZONE='Europe/Amsterdam'\nLAN_IP='192.168.5.1'\n"
                 f"STORAGE_MOUNT='{td}/mnt/storage'\n"
                 "ENABLE_HOMEASSISTANT='1'\nENABLE_FILEBROWSER='1'\nENABLE_ZIGBEE2MQTT='0'\n"
-                "PC_ROUTER_MODE='routed'\n", encoding="utf-8")
+                "HA_CPU_LIMIT='1.5'\nPC_ROUTER_MODE='routed'\n", encoding="utf-8")
             (etc_pcr / "secrets.env").write_text(
                 "FILEBROWSER_ADMIN_USER='admin'\nFILEBROWSER_ADMIN_PASSWORD='fbpassword123'\n",
                 encoding="utf-8")
@@ -302,6 +322,7 @@ exit 1
             self.assertIn("--name filebrowser", log)
             self.assertIn("8082:80", log)
             self.assertIn("users add admin", log)
+            self.assertIn("--cpus=1.5", log)
             # HA-конфиг засеян во fallback (диск не смонтирован) с заменённым TZ
             seeded = sim_root / "opt/pc-router/storage/homeassistant/config/configuration.yaml"
             self.assertTrue(seeded.exists(), f"нет seeded конфига: {seeded}")

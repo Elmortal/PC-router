@@ -17,6 +17,10 @@ ENABLE_DLNA="${ENABLE_DLNA:-0}"
 ENABLE_FILEBROWSER="${ENABLE_FILEBROWSER:-0}"
 ENABLE_HOMEASSISTANT="${ENABLE_HOMEASSISTANT:-0}"
 ENABLE_ZIGBEE2MQTT="${ENABLE_ZIGBEE2MQTT:-0}"
+ENABLE_FLOW_OFFLOADING="${ENABLE_FLOW_OFFLOADING:-1}"
+CPU_GOVERNOR="${CPU_GOVERNOR:-performance}"
+DISABLE_WIFI_POWERSAVE="${DISABLE_WIFI_POWERSAVE:-1}"
+HA_CPU_LIMIT="${HA_CPU_LIMIT:-}"
 
 # Образы должны совпадать с docker-compose.yml в корне репозитория (это проверяют тесты).
 PCR_HA_IMAGE="ghcr.io/home-assistant/home-assistant:stable"
@@ -124,6 +128,71 @@ pcr_wait_docker() {
     done
     pcr_log "dockerd не поднялся за ${timeout}s (docker info см. вручную)"
     return 1
+}
+
+
+pcr_apply_performance_tuning() {
+    # Тюнинг скорости при загрузке. Каждая операция best-effort (|| true) —
+    # на железе без cpufreq/iw/ethtool просто пропускается.
+    local changed=""
+
+    # 1) CPU governor: performance снимает просадки NAT на слабых CPU при
+    #    кратковременных всплесках (обновление HA, торрент в LAN и т.п.).
+    if [ -n "${CPU_GOVERNOR:-}" ] && [ "${CPU_GOVERNOR}" != "none" ]; then
+        local govf
+        for govf in /sys/devices/system/cpu/cpufreq/policy*/scaling_governor; do
+            [ -w "$govf" ] || continue
+            echo "$CPU_GOVERNOR" > "$govf" 2>/dev/null && changed="${changed} governor=$CPU_GOVERNOR" || true
+        done
+    fi
+
+    # 2) WiFi: энергосбережение станции — главный источник "плывущей" задержки
+    #    и просадок скорости у репитера. Выключаем на всех phy + runtime PM.
+    if [ "${DISABLE_WIFI_POWERSAVE:-0}" = "1" ]; then
+        local phy_path phy_name
+        for phy_path in /sys/class/ieee80211/phy*; do
+            [ -e "$phy_path" ] || continue
+            phy_name="$(basename "$phy_path")"
+            if command -v iw >/dev/null 2>&1; then
+                iw phy "$phy_name" set power_save off >/dev/null 2>&1 && changed="${changed} ${phy_name}:nosave" || true
+            fi
+            # power/control=on означает "устройство всегда включено" (без autosuspend)
+            [ -w "$phy_path/device/power/control" ] && echo on > "$phy_path/device/power/control" 2>/dev/null || true
+        done
+    fi
+
+    # 3) Ethernet: GRO/GSO/TSO включают пакетную обработку (меньше прерываний
+    #    на каждый пакет -> выше NAT-throughput на слабых CPU).
+    if command -v ethtool >/dev/null 2>&1; then
+        local net_path net_name
+        for net_path in /sys/class/net/*; do
+            [ -e "$net_path/phy80211" ] && continue
+            net_name="$(basename "$net_path")"
+            [ "$net_name" = "lo" ] && continue
+            ethtool -K "$net_name" gro on gso on tso on >/dev/null 2>&1 || true
+        done
+        changed="${changed} gro/gso/tso:on"
+    fi
+
+    # 4) Conntrack и TCP: таблица соединений не должна быть узким местом
+    #    при многих одновременных соединениях; BBR — если ядро умеет.
+    [ -w /proc/sys/net/netfilter/nf_conntrack_max ] && echo 65536 > /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || true
+    [ -w /proc/sys/net/ipv4/tcp_moderate_rcvbuf ] && echo 1 > /proc/sys/net/ipv4/tcp_moderate_rcvbuf 2>/dev/null || true
+    [ -w /proc/sys/net/core/netdev_max_backlog ] && echo 5000 > /proc/sys/net/core/netdev_max_backlog 2>/dev/null || true
+    if [ -r /proc/sys/net/ipv4/tcp_available_congestion_control ]; then
+        if grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null; then
+            [ -w /proc/sys/net/ipv4/tcp_congestion_control ] && echo bbr > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
+            changed="${changed} tcp:bbr"
+        fi
+    fi
+    # Расширенное окно autotuning TCP (большие потоки по WiFi с джиттером)
+    if [ -w /proc/sys/net/ipv4/tcp_rmem ]; then
+        echo "4096 131072 16777216" > /proc/sys/net/ipv4/tcp_rmem 2>/dev/null || true
+        echo "4096 131072 16777216" > /proc/sys/net/ipv4/tcp_wmem 2>/dev/null || true
+    fi
+
+    pcr_log "Тюнинг производительности применён:${changed}"
+    return 0
 }
 
 pcr_container_state() {

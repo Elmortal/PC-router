@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+# PC-router: тюнинг производительности при каждой загрузке (START=70 — после сети).
+# CPU governor, WiFi без энергосбережения, GRO/GSO на Ethernet, conntrack-лимиты,
+# BBR (если доступен). Всё применяется только если включено в pc-router.env.
+START=70
+STOP=10
+
+start_service() {
+    . /usr/libexec/pc-router/common.sh
+    pcr_load_env
+    PCR_VERBOSE=1
+    # Сеть может подниматься не мгновенно — пара повторов через задержку в фоне
+    # не нужна: procd этот скрипт запускает уже после network/wireless служб,
+    # а iw power_save применяется к phy независимо от ассоциации.
+    pcr_apply_performance_tuning
+    return 0
+}

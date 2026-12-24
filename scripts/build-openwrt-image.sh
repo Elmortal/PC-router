@@ -107,7 +107,7 @@ OPTIONAL_PACKAGES=(
     dockerd luci-app-dockerman docker-compose
     samba4-server luci-app-samba4
     avahi-daemon avahi-daemon-service-http avahi-utils
-    smartmontools htop iperf3 dropbearconvert uhttpd-mod-cgi
+    smartmontools htop iperf3 dropbearconvert uhttpd-mod-cgi kmod-sched-bbr
 )
 [ "${ENABLE_NFS:-0}" = "1" ] && OPTIONAL_PACKAGES+=(nfs-kernel-server luci-app-nfsd)
 [ "${ENABLE_DLNA:-0}" = "1" ] && OPTIONAL_PACKAGES+=(minidlna luci-app-minidlna)
