@@ -1,0 +1,84 @@
+#!/bin/sh /etc/rc.common
+# PC-router: Cloudflare Tunnel (KeenDNS-аналог БЕЗ VPS и без проброса портов).
+# cloudflared подключается ИЗ ДОМА к краю Cloudflare по исходящему соединению;
+# снаружи доступ — по вашему домену (как KeenDNS): маршруты
+# home.example.com -> http://localhost:8123 (HA) и panel.example.com ->
+# http://localhost:80 (панель) задаются в Zero Trust dashboard, туннель
+# удалённо управляемый — токен лежит в /etc/cloudflared/token (0600).
+#
+# Пакета cloudflared в стандартном образе OpenWrt может не быть, поэтому
+# при первом старте бинарник скачивается с GitHub releases: в /usr/bin на
+# ext4-образе, на squashfs — в /mnt/storage/cloudflared, иначе во /tmp
+# (перекачка при каждой перезагрузке). Нужен интернет (обычно есть через аплинк).
+# Включается при сборке с ENABLE_CLOUDFLARE=1. См. docs/REMOTE_ACCESS.md.
+START=99
+STOP=10
+USE_PROCD=1
+
+TOKEN_FILE=/etc/cloudflared/token
+CF_VERSION="2024.12.2"
+CF_URL_PINNED="https://github.com/cloudflare/cloudflared/releases/download/${CF_VERSION}/cloudflared-linux-amd64"
+CF_URL_LATEST="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+
+find_bin() {
+    for p in /usr/bin/cloudflared /mnt/storage/cloudflared/cloudflared /tmp/cloudflared; do
+        [ -x "$p" ] && { printf '%s' "$p"; return 0; }
+    done
+    return 1
+}
+
+pick_dest() {
+    for d in /usr/bin /mnt/storage/cloudflared /tmp; do
+        case "$d" in
+            /mnt/storage/cloudflared) mkdir -p "$d" 2>/dev/null || continue ;;
+        esac
+        if touch "$d/.pcr-cf-test" 2>/dev/null; then
+            rm -f "$d/.pcr-cf-test" 2>/dev/null || true
+            printf '%s/cloudflared' "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+download_bin() { # $1=url $2=файл
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL -m 240 -o "$2" "$1" 2>/dev/null
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$2" "$1" 2>/dev/null
+    else
+        return 1
+    fi
+}
+
+ensure_bin() {
+    local b
+    b="$(find_bin)" && { printf '%s' "$b"; return 0; }
+    local dest tmp
+    dest="$(pick_dest)" || return 1
+    tmp="${dest}.download"
+    rm -f "$tmp" 2>/dev/null || true
+    logger -t pc-router-cloudflared "cloudflared не найден — скачиваю бинарник в $dest (нужен интернет)"
+    download_bin "$CF_URL_PINNED" "$tmp" || download_bin "$CF_URL_LATEST" "$tmp" || { rm -f "$tmp"; return 1; }
+    chmod +x "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    "$tmp" --version >/dev/null 2>&1 || { logger -t pc-router-cloudflared "скачанный cloudflared не запускается ($tmp --version)"; rm -f "$tmp"; return 1; }
+    mv "$tmp" "$dest" 2>/dev/null || { rm -f "$tmp"; return 1; }
+    printf '%s' "$dest"
+}
+
+start_service() {
+    [ -f "$TOKEN_FILE" ] || return 0
+    local token bin
+    token="$(tr -d ' \r\n' < "$TOKEN_FILE" 2>/dev/null)"
+    [ -n "$token" ] || return 0
+    bin="$(ensure_bin)" || {
+        logger -t pc-router-cloudflared "не удалось получить бинарник cloudflared (проверьте интернет у аплинка)"
+        return 1
+    }
+    procd_open_instance
+    procd_set_param command "$bin" tunnel --no-autoupdate run --token "$token"
+    procd_set_param respawn 3600 5 5
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_close_instance
+}
