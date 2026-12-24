@@ -238,7 +238,7 @@ class TestOverlayAndDocs(unittest.TestCase):
     def test_readme_key_sections(self):
         readme = read("README.md")
         for needle in ["OpenWrt", "Home Assistant", "setup-wizard", "build-openwrt-image",
-                       "write-image", "192.168.5.1", "qemu-test", "WINDOWS.md", "build-image.ps1"]:
+                       "write-image", "192.168.5.1", "qemu-test", "WINDOWS.md", "build-image.ps1", "write-to-computer.ps1"]:
             self.assertIn(needle, readme, f"В README нет раздела/упоминания: {needle}")
 
 
@@ -336,8 +336,19 @@ exit 1
 
 
 class TestWindowsSupport(unittest.TestCase):
+    def test_on_device_installer_dry_run(self):
+        import gzip as _gz
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / "x.img.gz"
+            with _gz.open(img, "wb") as f:
+                f.write(b"fake")
+            r = run(["sh", "openwrt/files/usr/sbin/pc-router-install-to-disk",
+                     "--image", str(img), "--device", "/dev/sdb", "--dry-run"])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("dd of=/dev/sdb", r.stdout)
+
     def test_windows_scripts_and_docs(self):
-        for rel in ["windows/build-image.ps1", "windows/qemu-test.ps1", "windows/build-in-wsl.sh", "docs/WINDOWS.md"]:
+        for rel in ["windows/build-image.ps1", "windows/qemu-test.ps1", "windows/build-in-wsl.sh", "windows/write-to-computer.ps1", "docs/WINDOWS.md"]:
             self.assertTrue((ROOT / rel).exists(), f"нет {rel}")
         build_ps1 = read("windows/build-image.ps1")
         self.assertIn("wsl.exe", build_ps1)
@@ -352,8 +363,16 @@ class TestWindowsSupport(unittest.TestCase):
         self.assertIn("rsync", wsl_sh)
         self.assertIn("setup-wizard.sh", wsl_sh)
         self.assertIn("build-openwrt-image.sh", wsl_sh)
+        write_ps1 = read("windows/write-to-computer.ps1")
+        self.assertIn("PhysicalDrive", write_ps1)
+        self.assertIn("AllowSystemDisk", write_ps1)
+        self.assertIn("Get-Disk", write_ps1)
+        self.assertIn("DryRun", write_ps1)
+        installer = read("openwrt/files/usr/sbin/pc-router-install-to-disk")
+        self.assertIn("ОТКАЗ", installer)
+        self.assertIn("dd of=", installer)
         doc = read("docs/WINDOWS.md")
-        for needle in ["WSL", "Rufus", "DD", "192.168.0.1", "build-image.ps1", "qemu-test.ps1"]:
+        for needle in ["WSL", "Rufus", "DD", "192.168.0.1", "build-image.ps1", "qemu-test.ps1", "write-to-computer.ps1", "pc-router-install-to-disk"]:
             self.assertIn(needle, doc, needle)
 
 

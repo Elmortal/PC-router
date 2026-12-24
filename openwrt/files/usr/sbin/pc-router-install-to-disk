@@ -1,0 +1,131 @@
+#!/bin/sh
+# PC-router: постоянная установка с загруженной USB-флешки на внутренний диск.
+# Запускается внутри OpenWrt, загруженного с USB (или любого носителя), когда
+# целевой компьютер, например, имеет ОДИН диск: образ пишется на его внутренний
+# диск, после перезагрузки ПК грузится уже с внутреннего диска без флешки.
+#
+#   pc-router-install-to-disk --image /mnt/usbdata/pc-router-....img.gz --device /dev/sdb
+#   pc-router-install-to-disk --image <файл> --device <диск> --dry-run
+#
+# Защиты: нельзя писать на диск, с которого сейчас загружена система (USB),
+# нельзя писать на смонтированный диск; требуется ручное подтверждение устройства.
+set -u
+
+IMAGE=""
+DEVICE=""
+DRY_RUN=0
+ASSUME_YES=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --image) IMAGE="${2:-}"; shift 2 ;;
+        --device) DEVICE="${2:-}"; shift 2 ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        --yes) ASSUME_YES=1; shift ;;
+        -h|--help) echo "Использование: pc-router-install-to-disk --image <образ.img.gz> --device /dev/sdX [--yes] [--dry-run]"; exit 0 ;;
+        *) echo "Неизвестный аргумент: $1" >&2; exit 2 ;;
+    esac
+done
+
+[ -n "$IMAGE" ] || { echo "Укажите --image <образ.img.gz>" >&2; exit 2; }
+[ -n "$DEVICE" ] || { echo "Укажите --device /dev/sdX (внутренний диск целиком)" >&2; exit 2; }
+[ -f "$IMAGE" ] || { echo "Образ не найден: $IMAGE" >&2; exit 1; }
+case "$IMAGE" in
+    *.img.gz|*.img.xz|*.img) ;;
+    *) echo "Ожидается .img/.img.gz/.img.xz: $IMAGE" >&2; exit 2 ;;
+esac
+case "$DEVICE" in
+    /dev/*) ;;
+    *) echo "--device должен быть /dev/устройство: $DEVICE" >&2; exit 2 ;;
+esac
+
+echo "=== PC-router: запись образа на внутренний диск ==="
+echo "Образ: $IMAGE"
+echo "Целевой диск (будет полностью перезаписан!): $DEVICE"
+if [ -b "$DEVICE" ]; then
+    lsblk "$DEVICE" 2>/dev/null || cat "/sys/class/block/$(basename "$DEVICE")/size" 2>/dev/null || true
+else
+    echo "Устройство не является блочным устройством: $DEVICE"
+fi
+
+if [ "$DRY_RUN" = "1" ]; then
+    echo "[dry-run] Будет выполнена команда вида:"
+    case "$IMAGE" in
+        *.gz) echo "  gzip -dc \"$IMAGE\" | dd of=$DEVICE bs=4M conv=fsync" ;;
+        *.xz) echo "  xz -dc \"$IMAGE\" | dd of=$DEVICE bs=4M conv=fsync" ;;
+        *)    echo "  dd if=\"$IMAGE\" of=$DEVICE bs=4M conv=fsync" ;;
+    esac
+    exit 0
+fi
+
+[ -b "$DEVICE" ] || { echo "Не блочное устройство: $DEVICE" >&2; exit 1; }
+
+# --- Нельзя писать на диск текущей загруженной системы (USB, с которого мы работаем) ---
+root_src="$(awk '$2=="/"{print $1; exit}' /proc/mounts 2>/dev/null || true)"
+root_base="$(basename "$root_src" 2>/dev/null || true)"
+root_disk=""
+if [ -n "$root_base" ] && [ -e "/sys/class/block/$root_base" ]; then
+    root_disk="$(basename "$(dirname "$(readlink -f "/sys/class/block/$root_base" 2>/dev/null || echo "/sys/class/block/$root_base")")" 2>/dev/null || true)"
+    [ "$root_disk" = "block" ] && root_disk=""
+    [ -z "$root_disk" ] && root_disk="$(printf '%s' "$root_base" | sed 's/p\{0,1\}[0-9]*$//')"
+fi
+dev_base="$(basename "$DEVICE")"
+if [ -n "$root_disk" ] && [ "$dev_base" = "$root_disk" ]; then
+    echo "ОТКАЗ: $DEVICE — диск текущей загруженной системы (корень: $root_src). Писать образ сюда нельзя: вы потеряете среду, из которой идёт запись, и сам образ может лежать на этом же носителе." >&2
+    exit 1
+fi
+case "$root_src" in
+    "$DEVICE"|"$DEVICE"p[0-9]*|"$DEVICE"[0-9]*)
+        echo "ОТКАЗ: $DEVICE — раздел текущей системы ($root_src)" >&2
+        exit 1 ;;
+esac
+
+# --- Нельзя писать на смонтированный диск ---
+if grep -qE "^${DEVICE}(p[0-9]+)?[[:space:]]" /proc/mounts 2>/dev/null; then
+    echo "ОТКАЗ: $DEVICE (или его раздел) смонтирован:" >&2
+    grep -E "^${DEVICE}" /proc/mounts >&2 || true
+    echo "Отмонтируйте (umount) и повторите." >&2
+    exit 1
+fi
+
+# --- Размер: для несжатого образа проверяем, что влезет на диск ---
+case "$IMAGE" in
+    *.img)
+        img_bytes="$(stat -c %s "$IMAGE" 2>/dev/null || echo 0)"
+        dev_bytes="$(cat "/sys/class/block/$dev_base/size" 2>/dev/null || echo 0)"
+        dev_bytes=$((dev_bytes * 512))
+        if [ "$img_bytes" -gt 0 ] && [ "$dev_bytes" -gt 0 ] && [ "$img_bytes" -gt "$dev_bytes" ]; then
+            echo "ОТКАЗ: образ ($img_bytes байт) больше целевого диска ($dev_bytes байт)" >&2
+            exit 1
+        fi
+        ;;
+esac
+
+# --- Подтверждение ---
+if [ "$ASSUME_YES" != "1" ]; then
+    echo
+    echo "ВНИМАНИЕ: все данные на $DEVICE будут УНИЧТОЖЕНЫ (включая Windows, если она там стояла)."
+    printf 'Введите точно "%s" для подтверждения: ' "$DEVICE"
+    read -r confirm || confirm=""
+    if [ "$confirm" != "$DEVICE" ]; then
+        echo "Подтверждение не совпало — отмена." >&2
+        exit 2
+    fi
+fi
+
+echo "Записываю образ на $DEVICE (не отключайте питание, не вынимайте носители)..."
+case "$IMAGE" in
+    *.gz) gzip -dc "$IMAGE" | dd of="$DEVICE" bs=4M conv=fsync ;;
+    *.xz) xz -dc "$IMAGE" | dd of="$DEVICE" bs=4M conv=fsync ;;
+    *)    dd if="$IMAGE" of="$DEVICE" bs=4M conv=fsync ;;
+esac
+rc=$?
+sync
+if [ "$rc" != "0" ]; then
+    echo "ОШИБКА записи (код $rc). Диск $DEVICE может быть повреждён — повторите на другом носителе/порте." >&2
+    exit 1
+fi
+echo
+echo "Готово. Теперь выключите ПК, выньте все USB-носители и включите снова:"
+echo "система должна загрузиться уже с внутреннего диска $DEVICE."
+echo "Если BIOS/UEFI упорно грузит USB — поправьте порядок загрузки (Boot Order) в BIOS."
