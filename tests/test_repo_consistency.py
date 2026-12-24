@@ -663,7 +663,7 @@ class TestDebianDesktopProfile(unittest.TestCase):
         for needle in ("kde-plasma-desktop", "sddm", "chromium", "--kiosk",
                        "hostapd", "dnsmasq", "nftables", "pc-router-vpn init",
                        "install-debian-services.sh", "--dry-run",
-                       "unmask hostapd"):
+                       "unmask hostapd", "DESKTOP_PASSWORD", "chpasswd"):
             self.assertIn(needle, text)
         self.assertIn("DESKTOP.md", (ROOT / "README.md").read_text())
 
