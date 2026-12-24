@@ -107,19 +107,22 @@ chmod 600 "$OVERLAY_DIR/etc/pc-router/secrets.env" 2>/dev/null || true
 MUST_PACKAGES=(
     block-mount blkid e2fsprogs dosfstools kmod-usb-storage kmod-usb-core
     kmod-fs-ext4 kmod-fs-vfat kmod-fs-exfat kmod-fs-ntfs3 kmod-nls-cp437 kmod-nls-iso8859-1
-    usbutils util-linux-lsblk hdparm ethtool iw iwinfo
+    usbutils lsblk hdparm ethtool iw iwinfo
     wpad-openssl luci-ssl
-    kmod-e1000e kmod-virtio-net kmod-8139cp kmod-r8169 kmod-igb kmod-bnx2
+    kmod-e1000e kmod-8139cp kmod-r8169 kmod-igb kmod-bnx2
     kmod-br-netfilter kmod-veth
     jq curl ca-certificates
 )
 # OPTIONAL: если пакета нет в репозитории конкретной версии OpenWrt, сборка
-# повторится без него и громко предупредит (см. retry ниже).
+# повторится без него и громко предупредит (см. retry ниже). Сюда же убран
+# kmod-virtio-net: в 24.10.6 для x86/64 такого пакета нет (Unknown package) —
+# virtio-драйверы в образе ядра x86/64 уже есть; на других версиях подтянется.
 OPTIONAL_PACKAGES=(
     dockerd luci-app-dockerman docker-compose
     samba4-server luci-app-samba4
     avahi-daemon avahi-daemon-service-http avahi-utils
     smartmontools htop iperf3 dropbearconvert uhttpd-mod-cgi kmod-sched-bbr
+    kmod-virtio-net
 )
 [ "${ENABLE_NFS:-0}" = "1" ] && OPTIONAL_PACKAGES+=(nfs-kernel-server luci-app-nfsd)
 [ "${ENABLE_DLNA:-0}" = "1" ] && OPTIONAL_PACKAGES+=(minidlna luci-app-minidlna)
@@ -134,9 +137,9 @@ wifi_packages_for() {
         ath9k)   echo "kmod-ath9k kmod-ath9k-htc" ;;
         ath10k)  echo "kmod-ath10k ath10k-firmware-qca988x ath10k-firmware-qca9984 ath10k-firmware-qca4019 ath10k-firmware-qca6174 ath10k-firmware-qca9377" ;;
         mt76)    echo "kmod-mt7603 kmod-mt7615e kmod-mt76x2 kmod-mt7921e kmod-mt7921-firmware kmod-mt7922-firmware mt7622-firmware" ;;
-        iwlwifi) echo "kmod-iwlwifi iwlwifi-firmware-iwl3168 iwlwifi-firmware-iwl8260 iwlwifi-firmware-iwl8265 iwlwifi-firmware-iwl9260 iwlwifi-firmware-iwl1000 iwlwifi-firmware-iwl105" ;;
+        iwlwifi) echo "kmod-iwlwifi iwlwifi-firmware-iwl3168 iwlwifi-firmware-iwl8265 iwlwifi-firmware-iwl9260 iwlwifi-firmware-iwl1000 iwlwifi-firmware-iwl105" ;;
         rtw88)   echo "kmod-rtw88-8821ce kmod-rtw88-8723de kmod-rtw88-8822ce kmod-rtw89-8852ae" ;;
-        all)     echo "kmod-ath9k kmod-ath9k-htc kmod-ath10k ath10k-firmware-qca988x ath10k-firmware-qca9984 ath10k-firmware-qca4019 ath10k-firmware-qca6174 ath10k-firmware-qca9377 kmod-mt7603 kmod-mt7615e kmod-mt76x2 kmod-mt7921e kmod-mt7921-firmware kmod-iwlwifi iwlwifi-firmware-iwl3168 iwlwifi-firmware-iwl8260 iwlwifi-firmware-iwl9260 kmod-rtw88-8821ce kmod-rtw88-8723de kmod-rtw88-8822ce" ;;
+        all)     echo "kmod-ath9k kmod-ath9k-htc kmod-ath10k ath10k-firmware-qca988x ath10k-firmware-qca9984 ath10k-firmware-qca4019 ath10k-firmware-qca6174 ath10k-firmware-qca9377 kmod-mt7603 kmod-mt7615e kmod-mt76x2 kmod-mt7921e kmod-mt7921-firmware kmod-iwlwifi iwlwifi-firmware-iwl3168 iwlwifi-firmware-iwl9260 kmod-rtw88-8821ce kmod-rtw88-8723de kmod-rtw88-8822ce" ;;
         *)       echo "$1" ;;  # явный список через пробел
     esac
 }
@@ -238,9 +241,13 @@ while :; do
 import re, sys
 text = open(sys.argv[1], errors="ignore").read()
 patterns = [
+    r"Unknown package '?(-?[A-Za-z0-9_.+\-]+)'?",
+    r"No such package:?\s*'?(\-?[A-Za-z0-9_.+\-]+)'?",
+    r"Cannot find package '?(-?[A-Za-z0-9_.+\-]+)'?",
     r"No package '?([A-Za-z0-9_.+\-]+)'? (?:found|available)",
     r"unable to select packages ([A-Za-z0-9_.+\-]+)",
     r"Package ([A-Za-z0-9_.+\-]+) is not available",
+    r"Package '?([A-Za-z0-9_.+\-]+)'? not found",
     r"ERROR:.*\b([A-Za-z0-9_.+\-]+)\b.*not found",
 ]
 for pat in patterns:
