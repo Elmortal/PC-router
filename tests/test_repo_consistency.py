@@ -784,7 +784,8 @@ class TestTryUbuntuGuide(unittest.TestCase):
         self.assertTrue(guide.is_file(), "нет docs/TRY_UBUNTU.md")
         text = guide.read_text()
         for needle in ("install-router-desktop.sh", "--dry-run", "VirtualBox",
-                       "192.168.5.1", "Alt+F4"):
+                       "192.168.5.1", "Alt+F4", "tailscale up",
+                       "Edit route approval"):
             self.assertIn(needle, text)
         self.assertIn("TRY_UBUNTU.md", (ROOT / "README.md").read_text())
         self.assertIn("TRY_UBUNTU.md", (ROOT / "docs/DESKTOP.md").read_text())
