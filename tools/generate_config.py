@@ -102,6 +102,12 @@ DEFAULTS = {
     # в секретах; маршруты home.example.com -> localhost:8123 настраиваются
     # в dashboard Cloudflare (туннель удалённо управляемый).
     "ENABLE_CLOUDFLARE": "0",
+    # Локальный режим Cloudflare Tunnel (без Zero Trust и без карты): публичные
+    # домены маршрутов; credentials JSON туннеля — в секретах
+    # (CLOUDFLARE_CREDENTIALS_JSON). Если вместо этого задан токен — туннель
+    # удалённо управляемый из Zero Trust dashboard (режим remote).
+    "CLOUDFLARE_HOME_DOMAIN": "",
+    "CLOUDFLARE_PANEL_DOMAIN": "",
     # --- секреты ---
     "UPLINK_PASSWORD": "",
     "AP_PASSWORD": "",
@@ -114,6 +120,7 @@ DEFAULTS = {
     "DDNS_TOKEN": "",
     "FRP_TOKEN": "",
     "CLOUDFLARE_TUNNEL_TOKEN": "",
+    "CLOUDFLARE_CREDENTIALS_JSON": "",
 }
 
 SECRET_KEYS = (
@@ -126,6 +133,7 @@ SECRET_KEYS = (
     "DDNS_TOKEN",
     "FRP_TOKEN",
     "CLOUDFLARE_TUNNEL_TOKEN",
+    "CLOUDFLARE_CREDENTIALS_JSON",
 )
 
 HA_IMAGE = "ghcr.io/home-assistant/home-assistant:stable"
@@ -366,11 +374,23 @@ def validate(cfg: dict, *, require_upyplink_secret: bool = True) -> list:
         if relay_ports.get("FRP_REMOTE_HA_PORT") == relay_ports.get("FRP_REMOTE_PANEL_PORT") and "FRP_REMOTE_HA_PORT" in relay_ports:
             errors.append("FRP_REMOTE_HA_PORT и FRP_REMOTE_PANEL_PORT должны различаться")
 
-    # Cloudflare Tunnel (KeenDNS-аналог без VPS)
+    # Cloudflare Tunnel (KeenDNS-аналог без VPS): remote (токен Zero Trust)
+    # или local (credentials JSON, без Zero Trust и без карты)
     if truthy(cfg.get("ENABLE_CLOUDFLARE", "0")):
         _tok = str(cfg.get("CLOUDFLARE_TUNNEL_TOKEN", "")).strip()
-        if len(_tok) < 20:
-            errors.append("CLOUDFLARE_TUNNEL_TOKEN пуст или слишком короткий: вставьте токен туннеля из Cloudflare Zero Trust (Networks -> Tunnels -> Install connector) в config.secrets.env")
+        _cred_raw = str(cfg.get("CLOUDFLARE_CREDENTIALS_JSON", "")).strip()
+        if _tok and _cred_raw:
+            errors.append("Задан и CLOUDFLARE_TUNNEL_TOKEN, и CLOUDFLARE_CREDENTIALS_JSON: укажите только один режим туннеля (remote по токену ИЛИ local по credentials JSON)")
+        elif _cred_raw:
+            _cred, _cerr = parse_cloudflare_credentials(_cred_raw)
+            if _cerr:
+                errors.append(_cerr)
+            for _dk in ("CLOUDFLARE_HOME_DOMAIN", "CLOUDFLARE_PANEL_DOMAIN"):
+                _dv = str(cfg.get(_dk, "")).strip()
+                if not re.fullmatch(r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}", _dv or ""):
+                    errors.append(f"{_dk} должен быть публичным доменом вида home.example.com (локальный режим туннеля), получено {_dv!r}")
+        elif len(_tok) < 20:
+            errors.append("CLOUDFLARE_TUNNEL_TOKEN пуст или слишком короткий и нет CLOUDFLARE_CREDENTIALS_JSON: либо вставьте токен туннеля из Cloudflare Zero Trust (Networks -> Tunnels -> Install connector), либо credentials JSON локального туннеля (cloudflared tunnel create на вашем ПК, без Zero Trust) в config.secrets.env")
 
     if cfg.get("ENABLE_ZIGBEE2MQTT") == "1" and not truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
         errors.append("ENABLE_ZIGBEE2MQTT=1 требует ENABLE_HOMEASSISTANT=1")
@@ -883,6 +903,49 @@ def gen_frp_toml(cfg: dict) -> str:
     )
 
 
+def parse_cloudflare_credentials(raw: str):
+    """Разобрать credentials JSON локального туннеля. Возвращает (dict|None, ошибка|None)."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return None, "CLOUDFLARE_CREDENTIALS_JSON не является валидным JSON: вставьте содержимое файла <TunnelID>.json одной строкой в config.secrets.env"
+    if not isinstance(data, dict):
+        return None, "CLOUDFLARE_CREDENTIALS_JSON: ожидается JSON-объект с TunnelID/TunnelSecret/AccountTag"
+    tid = str(data.get("TunnelID", ""))
+    if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", tid):
+        return None, f"CLOUDFLARE_CREDENTIALS_JSON: TunnelID не похож на UUID: {tid!r}"
+    if len(str(data.get("TunnelSecret", ""))) < 20 or not str(data.get("AccountTag", "")):
+        return None, "CLOUDFLARE_CREDENTIALS_JSON: не хватает TunnelSecret/AccountTag — это точно файл credentials от `cloudflared tunnel create`?"
+    return data, None
+
+
+def cloudflare_mode(cfg: dict):
+    """'local' | 'remote' | None по заданным секретам."""
+    if str(cfg.get("CLOUDFLARE_CREDENTIALS_JSON", "")).strip():
+        return "local"
+    if truthy(cfg.get("ENABLE_CLOUDFLARE", "0")):
+        return "remote"
+    return None
+
+
+def gen_cloudflared_config(cfg: dict) -> str:
+    """config.yml локального туннеля: маршруты хранятся на самом роутере."""
+    cred, _ = parse_cloudflare_credentials(str(cfg.get("CLOUDFLARE_CREDENTIALS_JSON", "")).strip())
+    tid = str(cred["TunnelID"]) if cred else ""
+    return (
+        "# Сгенерировано tools/generate_config.py — локальный Cloudflare Tunnel (config.yml).\n"
+        f"tunnel: {tid}\n"
+        f"credentials-file: /etc/cloudflared/{tid}.json\n"
+        "no-autoupdate: true\n"
+        "ingress:\n"
+        f"  - hostname: {cfg.get('CLOUDFLARE_HOME_DOMAIN', '')}\n"
+        "    service: http://localhost:8123\n"
+        f"  - hostname: {cfg.get('CLOUDFLARE_PANEL_DOMAIN', '')}\n"
+        "    service: http://localhost:80\n"
+        "  - service: http_status:404\n"
+    )
+
+
 def gen_ddns(cfg: dict) -> str:
     """UCI ddns-scripts: один сервис. DuckDNS — пресет update_url; custom — свой URL.
     [IP]/[DOMAIN]/[PASSWORD] подставляет сам ddns-scripts при обновлении."""
@@ -1040,6 +1103,9 @@ def summary_dict(cfg: dict) -> dict:
             },
             "cloudflare_tunnel": {
                 "enabled": truthy(cfg.get("ENABLE_CLOUDFLARE", "0")),
+                "mode": cloudflare_mode(cfg) if truthy(cfg.get("ENABLE_CLOUDFLARE", "0")) else None,
+                "home_domain": cfg.get("CLOUDFLARE_HOME_DOMAIN") or None,
+                "panel_domain": cfg.get("CLOUDFLARE_PANEL_DOMAIN") or None,
             },
         },
         "warnings": build_warnings(cfg),
@@ -1146,8 +1212,17 @@ def write_outputs(cfg: dict, out_dir: Path) -> dict:
         # Токен внутри — файл 0600 (секрет только на этом устройстве/в образе вашей сборки)
         files["frpc_toml"] = w("etc/frp/frpc.toml", gen_frp_toml(cfg), 0o600)
     if truthy(cfg.get("ENABLE_CLOUDFLARE", "0")):
-        # Токен туннеля — файл 0600; маршруты туннеля управляются из Zero Trust dashboard
-        files["cloudflare_token"] = w("etc/cloudflared/token", str(cfg.get("CLOUDFLARE_TUNNEL_TOKEN", "")).strip() + "\n", 0o600)
+        if str(cfg.get("CLOUDFLARE_CREDENTIALS_JSON", "")).strip():
+            # Локальный туннель: config.yml + credentials JSON (0600), маршруты на роутере
+            _cred, _ = parse_cloudflare_credentials(str(cfg.get("CLOUDFLARE_CREDENTIALS_JSON", "")).strip())
+            if _cred:
+                files["cloudflare_config"] = w("etc/cloudflared/config.yml", gen_cloudflared_config(cfg))
+                files["cloudflare_credentials"] = w(
+                    f"etc/cloudflared/{_cred['TunnelID']}.json",
+                    json.dumps(_cred) + "\n", 0o600)
+        else:
+            # Токен туннеля — файл 0600; маршруты туннеля управляются из Zero Trust dashboard
+            files["cloudflare_token"] = w("etc/cloudflared/token", str(cfg.get("CLOUDFLARE_TUNNEL_TOKEN", "")).strip() + "\n", 0o600)
     if truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
         files["avahi_daemon"] = w(
             "etc/avahi/avahi-daemon.conf",
