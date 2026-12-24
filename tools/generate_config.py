@@ -644,6 +644,14 @@ def gen_network(cfg: dict) -> str:
             f"\toption ipaddr '{cfg.get('GUEST_IP', '192.168.6.1')}'\n"
             f"\toption netmask '{cfg.get('GUEST_NETMASK', '255.255.255.0')}'\n"
         )
+    if truthy(cfg.get("ENABLE_TAILSCALE", "0")):
+        # Tailscale: tailscaled сам управляет адресами tailscale0; UCI-секция нужна
+        # только для привязки к firewall-зоне 'tailscale' (см. gen_firewall).
+        ihes.append(
+            "config interface 'tailscale'\n"
+            "\toption proto 'none'\n"
+            "\toption device 'tailscale0'\n"
+        )
     # IPv6 на WAN включаем только в wired-режиме; в остальных — интерфейс отключён,
     # чтобы dhcpv6 случайно не перехватил wwan/lan.
     if mode == "wired":
@@ -735,6 +743,19 @@ def gen_firewall(cfg: dict) -> str:
         "\toption output 'ACCEPT'\n"
         "\toption forward 'ACCEPT'\n",
     ]
+    if truthy(cfg.get("ENABLE_TAILSCALE", "0")):
+        # Зона tailscale: сервисы роутера и маршруты в LAN с tailnet. Без неё пакеты
+        # с tailscale0 резались политикой REJECT, хотя tailscaled был жив и "подключён".
+        parts.append(
+            "config zone\n"
+            "\toption name 'tailscale'\n"
+            "\tlist network 'tailscale'\n"
+            "\toption input 'ACCEPT'\n"
+            "\toption output 'ACCEPT'\n"
+            "\toption forward 'ACCEPT'\n"
+        )
+        parts.append("config forwarding\n\toption src 'tailscale'\n\toption dest 'lan'\n")
+        parts.append("config forwarding\n\toption src 'lan'\n\toption dest 'tailscale'\n")
     if mode != "bridged":
         nets = []
         if mode == "wired":
