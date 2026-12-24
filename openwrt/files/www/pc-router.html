@@ -5,137 +5,282 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PC-router — панель управления</title>
 <style>
-  :root{--bg:#0d1117;--card:#161c26;--card2:#1b2331;--line:#28344a;--txt:#e6edf5;--mut:#8ea0b5;--grn:#2fbf71;--red:#ef5350;--blu:#4da3ff;--org:#ffa726}
+  :root{
+    --bg:#edf1f6; --card:#ffffff; --line:#e2e8f0; --line2:#eef2f7;
+    --txt:#13233a; --mut:#64748b; --faint:#94a3b8;
+    --accent:#0b84ff; --accent-d:#0668d6; --grn:#22b06b; --red:#ef4444; --org:#f59e0b;
+    --side:#0c1a2e; --side2:#12263f; --side-txt:#b9cbe2;
+    --radius:16px; --shadow:0 1px 2px rgba(16,24,40,.05),0 10px 28px rgba(16,24,40,.05);
+  }
   *{box-sizing:border-box}
-  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:radial-gradient(1200px 600px at 20% -10%,#16263d 0,var(--bg) 55%);color:var(--txt);margin:0;padding:18px;max-width:1180px;margin-inline:auto}
-  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:16px}
-  .logo{width:44px;height:44px;border-radius:50%;background:conic-gradient(from 210deg,#2fbf71,#4da3ff,#2fbf71);display:flex;align-items:center;justify-content:center;font-weight:800;color:#08130d;font-size:15px;box-shadow:0 0 0 3px #0d1117,0 0 18px #2fbf7155}
-  h1{font-size:24px;margin:0}
-  .sub{color:var(--mut);font-size:13px;margin-top:2px}
-  .chips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
-  .chip{background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:12px;color:var(--mut)}
+  html{scroll-behavior:smooth}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;background:var(--bg);color:var(--txt);margin:0}
+  a{color:var(--accent-d);text-decoration:none}
+  a:hover{text-decoration:underline}
+  code{background:#eef2f7;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:12px;font-family:ui-monospace,Menlo,Consolas,monospace}
+
+  .layout{display:flex;min-height:100vh}
+  /* ── Сайдбар (стиль Keenetic) ── */
+  .sidebar{width:232px;flex:0 0 232px;background:linear-gradient(180deg,var(--side2),var(--side));color:var(--side-txt);padding:22px 14px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column}
+  .brand{display:flex;align-items:center;gap:12px;padding:2px 8px 18px}
+  .logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#2fbf71,#0b84ff);display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;font-size:15px;box-shadow:0 6px 16px rgba(11,132,255,.35);flex:0 0 auto}
+  .brand .bname{color:#fff;font-weight:700;font-size:17px;line-height:1.15}
+  .brand .bsub{font-size:11px;color:#7d94b3}
+  .nav{display:flex;flex-direction:column;gap:2px;margin-top:6px}
+  .nav-a{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:10px;color:var(--side-txt);font-size:14px;font-weight:500;border-left:3px solid transparent}
+  .nav-a:hover{background:rgba(255,255,255,.06);text-decoration:none;color:#fff}
+  .nav-a.active{background:rgba(255,255,255,.09);color:#fff;border-left-color:var(--accent)}
+  .nav-a svg{flex:0 0 auto;opacity:.85}
+  .side-foot{margin-top:auto;padding:12px 8px 0;font-size:11.5px;color:#7d94b3;line-height:1.5}
+  .side-foot b{color:#cfe0f2;font-weight:600}
+
+  /* ── Контент ── */
+  main{flex:1;min-width:0;padding:26px 28px 10px;max-width:1180px;margin:0 auto;width:100%}
+  .topbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
+  .topbar h1{font-size:26px;margin:0;font-weight:700;letter-spacing:-.01em}
+  .topbar .sub{color:var(--mut);font-size:13px;margin-top:2px}
+  .chips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .chip{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 13px;font-size:12px;color:var(--mut);box-shadow:var(--shadow)}
   .chip b{color:var(--txt);font-weight:600}
-  .strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:14px}
-  .card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:16px}
-  .card h2{font-size:13px;color:var(--mut);margin:0 0 10px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
-  .big{font-size:20px;font-weight:700}
-  .small{color:var(--mut);font-size:12.5px;margin-top:4px;line-height:1.45}
-  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:1px}
-  .ok{background:var(--grn);box-shadow:0 0 8px #2fbf7199}.bad{background:var(--red);box-shadow:0 0 8px #ef535099}.unk{background:#5b6b82}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px;margin-bottom:14px}
-  a{color:var(--blu);text-decoration:none}a:hover{text-decoration:underline}
-  .tile{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #222d40}
+  #btn-refresh{background:var(--accent);border:0;color:#fff;border-radius:10px;padding:9px 18px;cursor:pointer;font-size:14px;font-weight:600;box-shadow:0 4px 12px rgba(11,132,255,.3)}
+  #btn-refresh:hover{background:var(--accent-d)}
+
+  section{scroll-margin-top:18px;margin-bottom:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;box-shadow:var(--shadow)}
+  .card h2{font-size:15px;color:var(--txt);margin:0 0 4px;font-weight:700}
+  .card .cap{color:var(--mut);font-size:12.5px;margin:0 0 12px}
+  .big{font-size:21px;font-weight:700;letter-spacing:-.01em}
+  .small{color:var(--mut);font-size:12.5px;margin-top:4px;line-height:1.5}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;vertical-align:1px}
+  .dot.ok{background:var(--grn);box-shadow:0 0 0 3px rgba(34,176,107,.18)}
+  .dot.bad{background:var(--red);box-shadow:0 0 0 3px rgba(239,68,68,.18)}
+  .dot.unk{background:#a5b4c6}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(34,176,107,.45)}70%{box-shadow:0 0 0 9px rgba(34,176,107,0)}100%{box-shadow:0 0 0 0 rgba(34,176,107,0)}}
+  .dot.ok.pulse{animation:pulse 2.2s infinite}
+
+  /* Hero: интернет + скорость */
+  .hero{background:linear-gradient(120deg,#0d2138,#123a63 60%,#0b5fae);color:#eaf3ff;border:0}
+  .hero-grid{display:grid;grid-template-columns:1.1fr 1.4fr;gap:20px;align-items:start}
+  .hero .st-inet{font-size:27px;font-weight:800;color:#fff}
+  .hero .small{color:#a9c6e8}
+  .speeds{display:flex;gap:26px;flex-wrap:wrap}
+  .speed .lab{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#8fb4dd;font-weight:700}
+  .speed .val{font-size:25px;font-weight:800;color:#fff;margin-top:2px}
+  .speed .val.down{color:#4ade80}
+  .speed .val.up{color:#fbbf24}
+  #spark{width:100%;height:64px;display:block;margin-top:10px}
+
+  .strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-bottom:18px}
+  .strip .card{padding:16px 20px}
+  .stat-num{font-size:30px;font-weight:800;letter-spacing:-.02em}
+  .stat-lab{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.07em;font-weight:700;margin-bottom:6px}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px}
+
+  /* Строки настроек (как в Keenetic) */
+  .tile{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line2)}
   .tile:last-child{border-bottom:0}
-  .tile .nm{font-weight:600;min-width:150px}
-  .tile .hint{color:var(--mut);font-size:12.5px}
-  .tile .go{margin-left:auto;font-size:13px;white-space:nowrap}
-  table{width:100%;border-collapse:collapse;font-size:13px}
-  th{color:var(--mut);text-align:left;font-weight:600;padding:4px 6px;border-bottom:1px solid var(--line)}
-  td{padding:6px;border-bottom:1px solid #222d40;word-break:break-all}
-  .bar{height:10px;background:#0b0f14;border:1px solid var(--line);border-radius:6px;overflow:hidden;margin:8px 0 4px}
-  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2fbf71,#4da3ff);transition:width .6s}
-  button{background:#21835f;border:0;color:#fff;border-radius:8px;padding:9px 16px;cursor:pointer;font-size:14px}
-  button:hover{background:#27a173}
-  #spark{width:100%;height:52px;display:block;margin-top:8px}
-  code{background:#0b0f14;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:12px}
-  .err{display:none;background:#3a1717;border:1px solid #7a2b2b;color:#ffb9b9;border-radius:10px;padding:12px;margin-bottom:12px;font-size:13px}
-  footer{color:var(--mut);font-size:12px;margin-top:6px;line-height:1.5}
+  .tile .nm{font-weight:600;font-size:14px;min-width:130px}
+  .tile .hint{color:var(--mut);font-size:12.5px;margin-left:auto;text-align:right}
+  .tile .go{font-size:12.5px;font-weight:600;white-space:nowrap;background:#eaf3ff;border:1px solid #cfe5ff;border-radius:999px;padding:5px 12px}
+  .tile .go:hover{background:#d9ebff;text-decoration:none}
+  .rowline{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line2);font-size:14px}
+  .rowline:last-child{border-bottom:0}
+  .rowline .lab{color:var(--mut)}
+  .rowline .val{margin-left:auto;font-weight:600;text-align:right;word-break:break-all}
+
+  table{width:100%;border-collapse:collapse;font-size:13.5px}
+  th{color:var(--faint);text-align:left;font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.06em;padding:6px 8px;border-bottom:1px solid var(--line)}
+  td{padding:8px;border-bottom:1px solid var(--line2);word-break:break-all}
+  tbody tr:hover td{background:#f8fafc}
+
+  .bar{height:10px;background:#e8eef5;border-radius:6px;overflow:hidden;margin:10px 0 6px}
+  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--grn),var(--accent));border-radius:6px;transition:width .6s}
+  .entry{display:flex;align-items:center;gap:10px;padding:7px 2px;border-bottom:1px solid var(--line2);font-size:13.5px}
+  .entry:last-child{border-bottom:0}
+  .entry .entry-nm{font-weight:500;word-break:break-all}
+  .entry .entry-size{margin-left:auto;color:var(--mut);font-size:12px;white-space:nowrap}
+
+  .err{display:none;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:12px;padding:12px 16px;margin-bottom:16px;font-size:13px}
+  footer{color:var(--mut);font-size:12px;line-height:1.6;padding:4px 2px 22px}
+  @media (max-width:920px){
+    .layout{flex-direction:column}
+    .sidebar{width:100%;flex:none;height:auto;position:static;padding:14px 12px 10px}
+    .nav{flex-direction:row;overflow-x:auto;padding-bottom:4px}
+    .nav-a{white-space:nowrap;border-left:0;border-bottom:3px solid transparent}
+    .nav-a.active{border-bottom-color:var(--accent)}
+    .side-foot{display:none}
+    main{padding:20px 14px 6px}
+    .hero-grid{grid-template-columns:1fr}
+    .grid{grid-template-columns:1fr}
+    .tile .nm{min-width:0}
+  }
 </style>
 </head>
 <body>
-<header>
-  <div class="logo">PC</div>
-  <div>
-    <h1>PC-router</h1>
-    <div class="sub">Панель роутера (стиль Keenetic): интернет · устройства · сервисы · умный дом</div>
-  </div>
-  <div class="chips">
-    <span class="chip">Версия: <b id="chip-version">…</b></span>
-    <span class="chip">Работает: <b id="chip-uptime">…</b></span>
-    <span class="chip">Хост: <b id="chip-host">…</b></span>
-  </div>
-</header>
+<div class="layout">
 
-<div class="err" id="err-box"></div>
-
-<div class="strip">
-  <div class="card">
-    <h2>Интернет</h2>
-    <div class="big"><span class="dot unk" id="dot-inet"></span><span id="st-inet">…</span></div>
-    <div class="small" id="st-wanip">WAN IP: …</div>
-    <div class="small" id="st-uplink">Аплинк: …</div>
-  </div>
-  <div class="card">
-    <h2>Скорость сейчас</h2>
-    <div class="big">↓ <span id="st-down" style="color:var(--grn)">—</span> · ↑ <span id="st-up" style="color:var(--org)">—</span></div>
-    <canvas id="spark" width="480" height="52"></canvas>
-    <div class="small">приём · отдача по WAN-интерфейсу, опрос каждые 5 сек</div>
-  </div>
-  <div class="card">
-    <h2>Устройства</h2>
-    <div class="big" id="st-clients">…</div>
-    <div class="small" id="st-clients-hint">по DHCP-арендам</div>
-  </div>
-  <div class="card">
-    <h2>Моя WiFi-сеть</h2>
-    <div class="big" id="st-ssid">…</div>
-    <div class="small" id="st-guest">гостевая сеть: …</div>
-  </div>
-</div>
-
-<div class="grid">
-  <div class="card">
-    <h2>Устройства в сети</h2>
-    <table><thead><tr><th>Имя</th><th>IP</th><th>MAC</th></tr></thead><tbody id="clients-body"></tbody></table>
-    <div class="small" id="clients-empty" style="display:none">Пока нет активных DHCP-устройств. Устройства появятся после подключения к WiFi PC-Router.</div>
-  </div>
-
-  <div class="card">
-    <h2>Сервисы</h2>
-    <div id="svc-list"></div>
-  </div>
-
-  <div class="card">
-    <h2>Удалённый доступ (VPN + DDNS)</h2>
-    <div id="vpn-block" class="small" style="font-size:13px;color:var(--txt)">…</div>
-    <div id="ddns-block" class="small" style="margin-top:8px">…</div>
-    <div class="small" style="margin-top:10px">Доступ из интернета — только через WireGuard: <code>pc-router-vpn add-client PHONE</code> (SSH). Не пробрасывайте панель и Home Assistant напрямую в интернет.</div>
-  </div>
-
-  <div class="card">
-    <h2>Хранилище</h2>
-    <div class="big" id="st-storage">…</div>
-    <div class="bar"><i id="storage-bar-fill"></i></div>
-    <div class="small" id="storage-text">…</div>
-    <div class="small">Samba: <span id="smb-path">…</span></div>
-  </div>
-
-  <div class="card">
-    <h2>Система</h2>
-    <div class="small" style="font-size:13px;color:var(--txt)" id="sys-info">…</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
-      <button id="btn-refresh" type="button">Обновить статус</button>
-      <a href="/" class="luci-link" style="align-self:center">LuCI — все настройки</a>
-      <a href="/cgi-bin/luci/admin/system/reboot" class="luci-link" style="align-self:center">Перезагрузка</a>
-      <a href="/cgi-bin/luci/admin/system/flash" class="luci-link" style="align-self:center">Обновление ПО</a>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="logo">PC</div>
+      <div>
+        <div class="bname">PC-router</div>
+        <div class="bsub">панель управления</div>
+      </div>
     </div>
-    <div class="small" style="margin-top:10px" id="sys-update-note">Обновление с GitHub одной командой (SSH): <code>pc-router-update --system</code></div>
-  </div>
+    <nav class="nav">
+      <a class="nav-a active" data-sec="sec-overview" href="#sec-overview"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Обзор</a>
+      <a class="nav-a" data-sec="sec-internet" href="#sec-internet"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Интернет</a>
+      <a class="nav-a" data-sec="sec-wifi" href="#sec-wifi"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 9c6-5 14-5 20 0M5.5 12.5c4-3.2 9-3.2 13 0M9 16c1.8-1.4 4.2-1.4 6 0"/><circle cx="12" cy="19.5" r="1.3" fill="currentColor"/></svg>WiFi</a>
+      <a class="nav-a" data-sec="sec-devices" href="#sec-devices"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Устройства</a>
+      <a class="nav-a" data-sec="sec-services" href="#sec-services"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>Сервисы</a>
+      <a class="nav-a" data-sec="sec-storage" href="#sec-storage"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16v5H4zM4 9v11h16V9"/><circle cx="17" cy="14.5" r="1.2" fill="currentColor"/><circle cx="7" cy="14.5" r="1.2" fill="currentColor"/></svg>Хранилище</a>
+      <a class="nav-a" data-sec="sec-access" href="#sec-access"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>Доступ</a>
+      <a class="nav-a" data-sec="sec-system" href="#sec-system"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3.2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1"/></svg>Система</a>
+    </nav>
+    <div class="side-foot">Версия: <b id="side-version">…</b><br>Стиль интерфейса — как в Keenetic, железо и сервисы — наши.</div>
+  </aside>
 
-  <div class="card">
-    <h2>Быстрые ссылки</h2>
-    <div class="tile"><span class="nm">Home Assistant</span><span class="hint">умный дом</span><a class="go" id="link-ha" href="#" target="_blank" rel="noopener">открыть →</a></div>
-    <div class="tile"><span class="nm">Файлы (File Browser)</span><span class="hint">диск через веб</span><a class="go" id="link-files" href="#" target="_blank" rel="noopener">открыть →</a></div>
-    <div class="tile" id="tile-torrent" style="display:none"><span class="nm">Торренты</span><span class="hint">Transmission</span><a class="go" id="link-torrent" href="#" target="_blank" rel="noopener">открыть →</a></div>
-    <div class="tile" id="tile-wifi-settings"><span class="nm">WiFi настройки</span><span class="hint">LuCI</span><a class="go" href="/cgi-bin/luci/admin/network/wireless">открыть →</a></div>
-    <div class="tile" id="tile-traffic-quick"><span class="nm">Статистика трафика</span><span class="hint">LuCI → Status</span><a class="go" href="/cgi-bin/luci/admin/status">открыть →</a></div>
-  </div>
+  <main>
+    <div class="topbar">
+      <div>
+        <h1>Мониторинг</h1>
+        <div class="sub">Интернет · устройства · сервисы · умный дом</div>
+      </div>
+      <div class="chips">
+        <span class="chip">Версия: <b id="chip-version">…</b></span>
+        <span class="chip">Работает: <b id="chip-uptime">…</b></span>
+        <span class="chip">Хост: <b id="chip-host">…</b></span>
+        <button id="btn-refresh" type="button">Обновить</button>
+      </div>
+    </div>
+
+    <div class="err" id="err-box"></div>
+
+    <section id="sec-overview">
+      <div class="card hero">
+        <div class="hero-grid">
+          <div>
+            <div class="st-inet"><span class="dot unk pulse" id="dot-inet"></span><span id="st-inet">…</span></div>
+            <div class="small" id="st-wanip" style="margin-top:10px">WAN IP: …</div>
+            <div class="small" id="st-uplink">Аплинк: …</div>
+          </div>
+          <div>
+            <div class="speeds">
+              <div class="speed"><div class="lab">Приём ↓</div><div class="val down" id="st-down">—</div></div>
+              <div class="speed"><div class="lab">Отдача ↑</div><div class="val up" id="st-up">—</div></div>
+            </div>
+            <canvas id="spark" width="560" height="64"></canvas>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div class="strip">
+      <div class="card">
+        <div class="stat-lab">Устройства в сети</div>
+        <div class="stat-num" id="st-clients">…</div>
+        <div class="small" id="st-clients-hint">по DHCP-арендам</div>
+      </div>
+      <div class="card">
+        <div class="stat-lab">Моя WiFi-сеть</div>
+        <div class="stat-num" id="st-ssid" style="font-size:24px;padding-top:4px">…</div>
+        <div class="small" id="st-ap-status">Точка доступа: …</div>
+        <div class="small" id="st-guest">гостевая сеть: …</div>
+      </div>
+      <div class="card">
+        <div class="stat-lab">Хранилище</div>
+        <div class="big" id="st-storage">…</div>
+        <div class="bar"><i id="storage-bar-fill"></i></div>
+        <div class="small" id="storage-text">…</div>
+      </div>
+    </div>
+
+    <section id="sec-internet">
+      <div class="card">
+        <h2>Интернет</h2>
+        <p class="cap">Подключение к главному роутеру и объём трафика</p>
+        <div class="rowline"><span class="lab">Аплинк WiFi</span><span class="val" id="st-uplink2">—</span></div>
+        <div class="tile" id="tile-traffic-quick"><span class="nm">Статистика трафика</span><span class="hint">LuCI → Status</span><a class="go" href="/cgi-bin/luci/admin/status">открыть →</a></div>
+        <div class="small" id="internet-hint-file" style="display:none">Счётчики — в плитке «Статистика трафика» ниже (считаются панелью по интерфейсу аплинка).</div>
+      </div>
+    </section>
+
+    <section id="sec-wifi">
+      <div class="card">
+        <h2>WiFi</h2>
+        <p class="cap">Точка доступа этого роутера</p>
+        <div class="tile" id="tile-wifi-settings"><span class="nm">WiFi настройки</span><span class="hint">LuCI</span><a class="go" href="/cgi-bin/luci/admin/network/wireless">открыть →</a></div>
+        <div class="small" id="wifi-file-hint" style="display:none">Файл точки доступа: <code>/etc/hostapd/pc-router.conf</code> · после правок: <code>sudo systemctl restart hostapd</code>. Канал и режим (2,4/5 ГГц) синхронизируются с WiFi-подключением к главному роутеру при каждой загрузке.</div>
+      </div>
+    </section>
+
+    <div class="grid">
+      <section id="sec-devices" style="margin-bottom:0">
+        <div class="card" style="height:100%">
+          <h2>Устройства в сети</h2>
+          <p class="cap">По DHCP-арендам и станциям точки доступа</p>
+          <table><thead><tr><th>Имя</th><th>IP</th><th>MAC</th></tr></thead><tbody id="clients-body"></tbody></table>
+          <div class="small" id="clients-empty" style="display:none">Пока нет активных DHCP-устройств. Устройства появятся после подключения к WiFi PC-Router.</div>
+        </div>
+      </section>
+
+      <section id="sec-storage" style="margin-bottom:0">
+        <div class="card" style="height:100%">
+          <h2>Хранилище</h2>
+          <p class="cap">Файлы на внешнем диске</p>
+          <div class="rowline"><span class="lab">Samba (сетевой диск)</span><span class="val" id="smb-path">…</span></div>
+          <div class="rowline"><span class="lab">Веб-файлы</span><span class="val"><a id="link-files" href="#" target="_blank" rel="noopener">открыть File Browser →</a></span></div>
+          <div id="storage-entries" style="margin-top:8px"></div>
+        </div>
+      </section>
+    </div>
+
+    <section id="sec-services" style="margin-top:18px">
+      <div class="grid">
+        <div class="card">
+          <h2>Сервисы</h2>
+          <p class="cap">Что сейчас работает на роутере</p>
+          <div id="svc-list"></div>
+        </div>
+        <div class="card">
+          <h2>Быстрые ссылки</h2>
+          <p class="cap">Веб-интерфейсы сервисов</p>
+          <div class="tile"><span class="nm">Home Assistant</span><span class="hint">умный дом</span><a class="go" id="link-ha" href="#" target="_blank" rel="noopener">открыть →</a></div>
+          <div class="tile" id="tile-torrent" style="display:none"><span class="nm">Торренты</span><span class="hint">Transmission</span><a class="go" id="link-torrent" href="#" target="_blank" rel="noopener">открыть →</a></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="sec-access">
+      <div class="card">
+        <h2>Удалённый доступ</h2>
+        <p class="cap">WireGuard VPN и адрес снаружи</p>
+        <div id="vpn-block" class="small" style="font-size:13px;color:var(--txt)">…</div>
+        <div id="ddns-block" class="small" style="margin-top:8px">…</div>
+        <div class="small" style="margin-top:10px">Доступ из интернета — только через WireGuard: <code>pc-router-vpn add-client PHONE</code> (SSH). Не пробрасывайте панель и Home Assistant напрямую в интернет.</div>
+      </div>
+    </section>
+
+    <section id="sec-system">
+      <div class="card">
+        <h2>Система</h2>
+        <div class="small" style="font-size:13px;color:var(--txt)" id="sys-info">…</div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:12px;align-items:center">
+          <a href="/" class="luci-link">LuCI — все настройки</a>
+          <a href="/cgi-bin/luci/admin/system/reboot" class="luci-link">Перезагрузка</a>
+          <a href="/cgi-bin/luci/admin/system/flash" class="luci-link">Обновление ПО</a>
+        </div>
+        <div class="small" style="margin-top:10px" id="sys-update-note">Обновление с GitHub одной командой (SSH): <code>pc-router-update --system</code></div>
+      </div>
+    </section>
+
+    <footer>
+      Панель читает статус локально на роутере (<code>/cgi-bin/pc-router-status.cgi?--json</code>) и не ходит в интернет.
+      <span id="footer-luci">Полные настройки — в LuCI.</span> Документация по удалённому доступу — <code>docs/REMOTE_ACCESS.md</code> в репозитории.
+    </footer>
+  </main>
 </div>
-
-<footer>
-  Панель читает статус локально на роутере (<code>/cgi-bin/pc-router-status.cgi?--json</code>) и не ходит в интернет.
-  <span id="footer-luci">Полные настройки — в LuCI.</span> Документация по удалённому доступу — <code>docs/REMOTE_ACCESS.md</code> в репозитории.
-</footer>
 
 <script>
 (function(){
@@ -146,7 +291,8 @@
   setLink('link-ha', 'http://' + host + ':8123');
   setLink('link-files', 'http://' + host + ':8082');
   setLink('link-torrent', 'http://' + host + ':9091');
-  $('smb-path').textContent = '\\\\' + host + '\\storage';
+  var BS = String.fromCharCode(92);
+  $('smb-path').textContent = BS + BS + host + BS + 'storage';
 
   function fmtSpeed(bps){
     if(!isFinite(bps) || bps < 0) return '—';
@@ -175,16 +321,29 @@
     if(histDown.length < 2) return;
     var max = 1;
     histDown.concat(histUp).forEach(function(v){ if(v>max) max=v; });
-    function line(arr,color){
-      ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 2;
+    function line(arr,color,fill){
+      ctx.beginPath();
       arr.forEach(function(v,i){
         var x = W - (arr.length-1-i) * (W/(HIST_MAX-1));
         var y = H - 3 - (v/max)*(H-8);
         if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
       });
-      ctx.stroke();
+      if(fill){
+        ctx.save();
+        ctx.lineTo(W,H); ctx.lineTo(W-(arr.length-1)*(W/(HIST_MAX-1)),H); ctx.closePath();
+        ctx.fillStyle = fill; ctx.fill();
+        ctx.restore();
+        ctx.beginPath();
+        arr.forEach(function(v,i){
+          var x = W - (arr.length-1-i) * (W/(HIST_MAX-1));
+          var y = H - 3 - (v/max)*(H-8);
+          if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+        });
+      }
+      ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.stroke();
     }
-    line(histUp,'#ffa726'); line(histDown,'#2fbf71');
+    line(histUp,'#fbbf24',null);
+    line(histDown,'#4ade80','rgba(74,222,128,.16)');
   }
 
   function renderClients(clients){
@@ -216,6 +375,30 @@
     list.appendChild(row);
   }
 
+  function renderStorageEntries(entries){
+    var box = $('storage-entries'); if(!box) return;
+    while(box.firstChild) box.removeChild(box.firstChild);
+    if(!entries || !entries.length) return;
+    var head = document.createElement('div');
+    head.className = 'small'; head.style.fontWeight = '600';
+    head.textContent = 'На диске (верхний уровень):';
+    box.appendChild(head);
+    entries.slice(0, 12).forEach(function(en){
+      var row = document.createElement('div'); row.className = 'entry';
+      var nm = document.createElement('span'); nm.className = 'entry-nm';
+      nm.textContent = en.name + (en.dir ? '/' : '');
+      var sz = document.createElement('span'); sz.className = 'entry-size';
+      sz.textContent = en.dir ? 'папка' : fmtBytes(en.size_bytes || 0);
+      row.appendChild(nm); row.appendChild(sz);
+      box.appendChild(row);
+    });
+    if(entries.length > 12){
+      var more = document.createElement('div'); more.className = 'small';
+      more.textContent = '…и ещё ' + (entries.length - 12) + ' — полный список в File Browser';
+      box.appendChild(more);
+    }
+  }
+
   function render(s){
     var wan = s.wan || {}, wifi = s.wifi || {}, svc = s.services || {};
     var vpn = svc.vpn || {}, ddns = svc.ddns || {}, guest = svc.guest || {};
@@ -227,13 +410,16 @@
     var ver = (s.build && s.build.tag && s.build.tag !== 'none') ? s.build.tag
             : ('OpenWrt ' + ((s.build && s.build.openwrt) || '—'));
     $('chip-version').textContent = ver;
+    var sv = $('side-version'); if(sv) sv.textContent = ver;
 
     var inetOk = !!(wan.ip);
-    $('dot-inet').className = dot(inetOk ? 'ok' : 'bad');
+    $('dot-inet').className = dot(inetOk ? 'ok' : 'bad') + (inetOk ? ' pulse' : '');
     $('st-inet').textContent = inetOk ? 'В сети' : 'Нет WAN-адреса';
     $('st-wanip').textContent = 'WAN IP: ' + (wan.ip || '—') + (wan.device ? '  (' + wan.device + ')' : '');
     var sig = wifi.signal_dbm ? (' · сигнал ' + wifi.signal_dbm + ' dBm') : '';
     $('st-uplink').textContent = 'Аплинк: ' + (wifi.uplink_ssid || '—') + sig;
+    var up2 = $('st-uplink2');
+    if(up2) up2.textContent = (wifi.uplink_ssid || '—') + sig;
 
     var now = Date.now();
     if(prev && prevT && now > prevT){
@@ -254,6 +440,11 @@
     renderClients(clients);
 
     $('st-ssid').textContent = wifi.ap_ssid || '—';
+    var apEl = $('st-ap-status');
+    if(apEl){
+      if(wifi.ap_up == null) apEl.textContent = 'Точка доступа: —';
+      else apEl.textContent = 'Точка доступа: ' + (wifi.ap_up ? 'работает' : 'остановлена') + (wifi.ap_iface ? ' · ' + wifi.ap_iface : '');
+    }
     $('st-guest').textContent = guest.enabled ? ('гостевой WiFi: ' + (guest.ssid||'—') + ' (изолирован)') : 'гостевая сеть: выключена';
 
     var list = $('svc-list');
@@ -261,7 +452,7 @@
     var haState = has('homeassistant') ? 'ok' : 'unk';
     tile(list, 'Home Assistant', haState, has('homeassistant') ? 'работает' : 'контейнер: ' + (containers.length ? 'нет в списке' : 'docker не виден'), 'http://'+host+':8123');
     tile(list, 'Файловый менеджер', has('filebrowser') ? 'ok' : 'unk', has('filebrowser') ? 'работает' : 'порт 8082', 'http://'+host+':8082');
-    tile(list, 'Samba / сетевой диск', 'ok', '\\\\' + host + '\\storage', null);
+    tile(list, 'Samba / сетевой диск', 'ok', BS + BS + host + BS + 'storage', null);
     if(svc.torrent) tile(list, 'Торренты (Transmission)', 'ok', 'только из LAN/VPN', 'http://'+host+':9091');
     if(svc.traffic_stats){
       var tt = svc.traffic_totals || null;
@@ -274,6 +465,8 @@
       document.querySelectorAll('.luci-link').forEach(function(el){ el.style.display = 'none'; });
       var sun = $('sys-update-note'); if(sun) sun.style.display = 'none';
       var fl = $('footer-luci'); if(fl) fl.style.display = 'none';
+      var wh = $('wifi-file-hint'); if(wh) wh.style.display = '';
+      var ih = $('internet-hint-file'); if(ih) ih.style.display = '';
     }
     if(svc.upnp) tile(list, 'UPnP', 'ok', 'для игр и приложений в LAN', null);
     if(svc.relay && svc.relay.enabled) tile(list, 'Релей frp (KeenDNS-аналог)', 'ok', (svc.relay.server||'') + ' · HA :' + (svc.relay.ha_remote_port||'') + ' · панель :' + (svc.relay.panel_remote_port||''), null);
@@ -301,6 +494,7 @@
     var m = /used=(\d+)%/.exec(s.storage_usage || '');
     $('storage-bar-fill').style.width = m ? m[1] + '%' : '0%';
     $('storage-text').textContent = (s.storage_usage || '—') + ' · путь: ' + (s.storage || '—');
+    renderStorageEntries(s.storage_entries || []);
 
     var buildTxt = 'Режим: ' + (s.mode||'—') + ' · LAN: ' + (s.lan_ip||'—') +
       ' · Uptime: ' + fmtUptime(s.uptime_seconds);
@@ -332,6 +526,21 @@
   $('btn-refresh').addEventListener('click', loadStatus);
   loadStatus();
   setInterval(loadStatus, 5000);
+
+  /* Подсветка активного раздела в сайдбаре при прокрутке */
+  var spySecs = ['sec-overview','sec-internet','sec-wifi','sec-devices','sec-services','sec-storage','sec-access','sec-system'];
+  function spy(){
+    var y = window.scrollY + 140, cur = spySecs[0];
+    spySecs.forEach(function(id){
+      var el = $(id);
+      if(el && el.offsetTop <= y) cur = id;
+    });
+    document.querySelectorAll('.nav-a').forEach(function(a){
+      a.classList.toggle('active', a.getAttribute('data-sec') === cur);
+    });
+  }
+  window.addEventListener('scroll', spy, {passive:true});
+  spy();
 })();
 </script>
 </body>
