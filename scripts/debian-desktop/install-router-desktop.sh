@@ -234,6 +234,9 @@ EOF
 write_file /etc/default/hostapd <<EOF
 DAEMON_CONF="/etc/hostapd/pc-router.conf"
 EOF
+# На чистой Ubuntu/Debian юниты hostapd (и иногда dnsmasq) могут быть masked
+# (симлинк на /dev/null): enable тогда падает с "Unit ... is masked" — снимаем маску.
+run systemctl unmask hostapd dnsmasq
 run systemctl enable hostapd dnsmasq
 
 write_file /etc/NetworkManager/conf.d/pc-router.conf <<EOF

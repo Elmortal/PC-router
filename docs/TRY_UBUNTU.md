@@ -202,6 +202,7 @@ Tailscale ставится поверх в любой момент, профил
 | После перезагрузки чёрный экран / цикл логина | `journalctl -u sddm -b --no-pager \| tail -50` (Ctrl+Alt+F3 для TTY-входа) |
 | Панель не открывается (404/пусто) | `systemctl status pc-router-panel`; `journalctl -u pc-router-panel -f`; панель лежит в /opt/pc-router/ |
 | Нет интернета у клиентов, а на самом ПК есть | `ip a`, `sudo nft list ruleset`; проверьте, что вторая сетевая карта именно LAN (в VM — Host-only включён и адаптер поднят) |
+| `Failed to enable unit: Unit file /etc/systemd/system/hostapd.service is masked` | На чистой Ubuntu hostapd по умолчанию masked. Лечится: `sudo systemctl unmask hostapd dnsmasq`, затем повторно запустить установщик (он идемпотентен; в новых версиях unmask делается автоматически) |
 | WiFi-точка не видна (реальное железо) | `systemctl status hostapd`; `iw list` (есть ли supported interface modes: AP). Если нет AP-режима — нужен второй WiFi-адаптер (USB) |
 | HA грузится минутами на первом старте | нормально: первый старт тянет образ и инициализируется; `journalctl -u pc-router-homeassistant -f` |
 | В VM всё упало после установки | почти всегда — один сетевой адаптер вместо двух: VM нужна вторая сетевая карта (Host-only), иначе LAN-скрипт перенастроит единственную карту |
