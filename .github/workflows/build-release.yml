@@ -74,6 +74,26 @@ jobs:
           OPENWRT_VERSION_INPUT: ${{ inputs.openwrt_version || '24.10.2' }}
         run: ./scripts/build-openwrt-image.sh --version "$OPENWRT_VERSION_INPUT"
 
+      - name: Show build log tail on failure
+        if: failure()
+        run: |
+          LOG="build/imagebuilder-work/build.log"
+          if [ -f "$LOG" ]; then
+            echo "--- tail of $LOG ---"
+            tail -n 60 "$LOG"
+            tail -n 60 "$LOG" | while IFS= read -r line; do
+              printf '::error title=build.log::%s\n' "${line//%/\%25}"
+            done
+          else
+            echo "::error title=build::build.log отсутствует — падение ДО make (скачивание ImageBuilder?)"
+            ls -la build/imagebuilder-work/downloads 2>/dev/null | head -40 | while IFS= read -r line; do
+              printf '::error title=downloads::%s\n' "${line//%/\%25}"
+            done
+            curl -fsSI "https://downloads.openwrt.org/releases/24.10.2/targets/x86/64/openwrt-imagebuilder-24.10.2-x86-64.Linux-x86_64.tar.zst" 2>&1 | head -5 | while IFS= read -r line; do
+              printf '::error title=ib-url::%s\n' "${line//%/\%25}"
+            done || true
+          fi
+
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
