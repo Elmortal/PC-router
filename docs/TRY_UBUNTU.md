@@ -146,11 +146,42 @@ sudo /usr/local/sbin/pc-router-vpn add-client phone   # конфиг клиен�
 он получит IP вида 192.168.5.100+ от dnsmasq, панель откроется, интернет
 должен работать (NAT через аплинк). Подключите кабель в LAN-порт — то же.
 
-## Часть 6. Что дальше
+## Часть 6. Tailscale после установки (2 минуты, без переустановки)
 
-- **Удалённый доступ:** Tailscale бесплатно без карты — `ENABLE_TAILSCALE`/
-  `TAILSCALE_AUTHKEY` (см. Часть 3 и docs/REMOTE_ACCESS.md); там же frp и
-  Cloudflare Tunnel.
+Если ключ не был задан при установке профиля (Часть 3) — не страшно:
+Tailscale ставится поверх в любой момент, профиль трогать не нужно.
+
+1. **Ключ (можно пропустить).** На https://tailscale.com создайте аккаунт
+   (без карты) → **Settings → Keys → Generate auth key** → ключ `tskey-auth-...`.
+   Без ключа шаг 3 просто напечатает ссылку для входа с телефона/ПК.
+2. **Поставьте tailscale** на этом ПК (терминал):
+   ```bash
+   curl -fsSL https://tailscale.com/install.sh | sudo sh
+   ```
+3. **Подключите ПК к вашему аккаунту:**
+   ```bash
+   sudo tailscale up --hostname=pc-router --accept-dns=false        --accept-routes=false --ssh=false        --advertise-routes=192.168.5.0/24        --authkey='tskey-auth-ваш-ключ'
+   ```
+   Без `--authkey=...` команда выведет URL: откройте его в браузере и подтвердите.
+   Проверка: `tailscale status` — ваш ПК в списке с адресом `100.x.y.z`.
+4. **Телефон:** приложение **Tailscale** → вход тем же аккаунтом → VPN включён.
+   Проверка: выключите домашний WiFi (мобильный интернет) и откройте
+   http://192.168.5.1:8123 — должен загрузиться Home Assistant.
+5. **Вся домашняя сеть с телефона (по желанию):** в админке Tailscale →
+   **Machines → pc-router → Edit route approval** → одобрить `192.168.5.0/24`.
+   После этого с телефона доступны и другие устройства LAN по их IP.
+6. **Дать доступ другому человеку:** Machines → pc-router → **Share** →
+   отправьте ссылку; человек создаёт *свой* бесплатный аккаунт и принимает
+   приглашение (ваш пароль ему не нужен, видит только этот роутер).
+   Внутри HA ему при необходимости создайте отдельный аккаунт пользователя.
+7. **Публичная ссылка без приложения (вариант):** `tailscale funnel --bg 8123`
+   даёт HTTPS-имя `https://pc-router.<tailnet>.ts.net` без своего домена —
+   но видно любому, кто знает имя; HA обязательно под паролем.
+
+## Часть 7. Что дальше
+
+- **Удалённый доступ:** Tailscale — см. Часть 6 выше (или ключом сразу при
+  установке); альтернативы frp/Cloudflare — docs/REMOTE_ACCESS.md.
 - **Настройки сети:** файлы в /etc (nftables — `/etc/nftables.d/pc-router.nft`,
   hostapd — `/etc/hostapd/pc-router.conf`, dnsmasq — `/etc/dnsmasq.d/pc-router.conf`);
   WiFi-аплинк — `nmcli connection show`.
