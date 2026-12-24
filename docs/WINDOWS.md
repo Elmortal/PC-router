@@ -151,7 +151,7 @@ powershell -ExecutionPolicy Bypass -File .\windows\write-to-computer.ps1 -DiskNu
 lsblk -o NAME,SIZE,TYPE,MOUNTPOINT,MODEL        # найдите: загрузочный USB и внутренний диск
 mkdir -p /mnt/data && mount -t vfat /dev/sdc1 /mnt/data   # <- раздел вашей FAT-флешки с образом
 ls /mnt/data                                   # проверьте имя файла образа
-pc-router-install-to-disk --image /mnt/data/pc-router-openwrt-24.10.2-x86-64-generic-combined-efi.img.gz --device /dev/sdb
+pc-router-install-to-disk --image /mnt/data/pc-router-openwrt-24.10.6-x86-64-generic-combined-efi.img.gz --device /dev/sdb
 poweroff
 ```
 

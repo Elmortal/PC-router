@@ -50,7 +50,7 @@ Prerelease-релизы `pc-router-update` как latest не видит — э�
 2. На роутере по SSH:
 
 ```sh
-pc-router-update --system --file /mnt/storage/updates/pc-router-openwrt-24.10.2-x86-64-generic-combined-efi.img.gz
+pc-router-update --system --file /mnt/storage/updates/pc-router-openwrt-24.10.6-x86-64-generic-combined-efi.img.gz
 ```
 
 Скрипт проверит файл по соседнему `sha256sums.txt` (если он рядом), сделает
