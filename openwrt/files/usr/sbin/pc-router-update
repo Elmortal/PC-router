@@ -1,30 +1,246 @@
 #!/bin/sh
 # PC-router: обновление.
-#   pc-router-update            — обновить Docker-образы (HA/FileBrowser/...)
-#                                 и пересоздать контейнеры. Конфиги на диске не трогаются.
-#   pc-router-update --check    — только показать версии образов локально
-# Обновление самой OpenWrt делается sysupgrade-образом, собранным
-# scripts/build-openwrt-image.sh (см. README, раздел «Обновление»).
-set -u
+#
+#   pc-router-update                    — обновить Docker-образы (HA/FileBrowser/...)
+#   pc-router-update --docker           — то же явно
+#   pc-router-update --check            — версии локально + последний релиз на GitHub
+#   pc-router-update --system           — скачать последний релиз с GitHub
+#                                         (UPDATE_GITHUB_REPO), проверить sha256,
+#                                         сделать бэкап HA и выполнить sysupgrade
+#                                         (конфиги и данные хранилища сохраняются)
+#   pc-router-update --system --file <образ.img.gz>
+#                                       — обновиться из УЖЕ СКАЧАННОГО файла
+#                                         (например, скачали релиз в Windows и
+#                                         положили на диск/по Samba в /mnt/storage)
+#   --yes                               — без вопроса-подтверждения (для автоматизации)
+#   --dry-run                           — скачать и проверить, но НЕ выполнять sysupgrade
+#
+# Релизы собираются GitHub Actions (.github/workflows/build-release.yml):
+# образ в релизе собран с общими (не вашими) паролями, но sysupgrade без -n
+# сохраняет установленные у вас конфиги, пароли WiFi/root и все данные.
+set -eu
 . /usr/libexec/pc-router/common.sh
 pcr_load_env
 
-case "${1:-}" in
-    --check|-c)
-        echo "Локальные образы:"
-        docker images --format '{{.Repository}}:{{.Tag}}  {{.CreatedSince}}  {{.Size}}' 2>/dev/null | grep -E 'home-assistant|filebrowser|mosquitto|zigbee2mqtt' || echo "  (образов пока нет)"
-        echo "OpenWrt: $(cat /etc/openwrt_release 2>/dev/null | sed -n 's/^DISTRIB_DESCRIPTION=//p' | tr -d '"')"
+UPDATE_GITHUB_REPO="${UPDATE_GITHUB_REPO:-Elmortal/PC-router}"
+
+usage() {
+    echo "Использование: pc-router-update [--docker] [--check] [--system [--file <образ.img.gz>]] [--yes] [--dry-run]"
+}
+
+print_build_info() {
+    if [ -f /etc/pc-router/build-info.env ]; then
+        . /etc/pc-router/build-info.env
+        echo "Установленная сборка: OpenWrt ${BUILD_OPENWRT_VERSION:-?} от ${BUILD_DATE:-?} (коммит ${BUILD_GIT_COMMIT:-?})"
+    else
+        echo "Установленная сборка: информация о сборке отсутствует (образ собран до этой функции)"
+    fi
+    echo "OpenWrt на устройстве: $(sed -n 's/^DISTRIB_DESCRIPTION=//p' /etc/openwrt_release 2>/dev/null | tr -d '"')"
+}
+
+http_get() {
+    # http_get URL OUTFILE
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL -o "$2" "$1"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O "$2" "$1"
+    else
+        echo "Нужен curl или wget для скачивания обновлений" >&2
+        return 1
+    fi
+}
+
+http_get_stdout() {
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL -H "Accept: application/vnd.github+json" -H "User-Agent: pc-router-update" "$1"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q -O - "$1"
+    else
+        echo "Нужен curl или wget" >&2
+        return 1
+    fi
+}
+
+verify_sha256() {
+    # verify_sha256 FILE SUMSFILE — 0 если строка для имени файла есть и совпала
+    local file="$1" sums="$2" base expected actual
+    base="$(basename "$file")"
+    expected="$(awk -v f="$base" '$2==f || $2=="*"f {print $1; exit}' "$sums" 2>/dev/null || true)"
+    [ -n "$expected" ] || return 2
+    actual="$(sha256sum "$file" 2>/dev/null | awk '{print $1}')"
+    [ "$actual" = "$expected" ]
+}
+
+free_kb_for() {
+    df -k "$1" 2>/dev/null | awk 'NR==2{print $4}'
+}
+
+do_docker_update() {
+    echo "Обновляю образы Docker-сервисов (конфиг HA на диске не меняется)..."
+    /usr/sbin/pc-router-ha backup >/dev/null 2>&1 || echo "Предупреждение: автобэкап перед обновлением не удался"
+    /usr/libexec/pc-router/services.sh update
+    echo "Готово. Проверка: pc-router-status ; логи HA: pc-router-ha logs"
+}
+
+do_check() {
+    echo "Локальные образы:"
+    docker images --format '{{.Repository}}:{{.Tag}}  {{.CreatedSince}}  {{.Size}}' 2>/dev/null \
+        | grep -E 'home-assistant|filebrowser|mosquitto|zigbee2mqtt' || echo "  (образов пока нет)"
+    print_build_info
+    echo
+    echo "Последний релиз на GitHub ($UPDATE_GITHUB_REPO):"
+    if ! command -v jq >/dev/null 2>&1; then
+        echo "  jq не установлен — проверить релиз автоматически не могу (поставьте: opkg install jq)"
+        return 0
+    fi
+    json="$(http_get_stdout "https://api.github.com/repos/$UPDATE_GITHUB_REPO/releases/latest" 2>/dev/null || true)"
+    if [ -z "$json" ]; then
+        echo "  GitHub недоступен (нет интернета у роутера?) — пропустил проверку релиза"
+        return 0
+    fi
+    tag="$(printf '%s' "$json" | jq -r '.tag_name // "?"')"
+    echo "  Последний релиз: $tag"
+    echo "  Обновить систему: pc-router-update --system"
+}
+
+do_system_update_file() {
+    # do_system_update_file FILE NAME_HINT
+    local file="$1"
+    [ -f "$file" ] || { echo "Файл образа не найден: $file" >&2; return 1; }
+    case "$file" in
+        *.img.gz|*.img.xz|*.img) ;;
+        *) echo "Ожидается образ .img.gz/.img.xz/.img: $file" >&2; return 1 ;;
+    esac
+    # Если рядом sha256sums.txt — проверяем по нему (релизный файл идёт с ним)
+    local dir sums
+    dir="$(dirname "$file")"
+    sums="$dir/sha256sums.txt"
+    if [ -f "$sums" ]; then
+        if verify_sha256 "$file" "$sums"; then
+            echo "sha256 файла совпадает с $sums"
+        else
+            echo "ОШИБКА: sha256 файла НЕ совпадает с $sums (или имени файла там нет). Скачивание повреждено — прервал." >&2
+            return 1
+        fi
+    else
+        echo "Предупреждение: рядом нет sha256sums.txt — целостность файла не проверял."
+    fi
+
+    if [ "${DRY_RUN:-0}" = "1" ]; then
+        echo "[dry-run] sysupgrade НЕ выполняется. Команда была бы: sysupgrade $file"
+        return 0
+    fi
+
+    echo "Перед обновлением системы делаю бэкап Home Assistant..."
+    /usr/sbin/pc-router-ha backup >/dev/null 2>&1 || echo "Предупреждение: автобэкап HA не удался (продолжаю)"
+
+    if [ "${ASSUME_YES:-0}" != "1" ]; then
+        printf 'Применить обновление из %s? Конфиги/пароли сохранятся, устройство перезагрузится. Введите UPDATE: ' "$file"
+        read -r confirm || confirm=""
+        [ "$confirm" = "UPDATE" ] || { echo "Отмена."; return 2; }
+    fi
+    echo "Выполняю sysupgrade (не отключайте питание!)..."
+    sysupgrade "$file"
+}
+
+do_system_update_github() {
+    command -v jq >/dev/null 2>&1 || { echo "Нужен jq: opkg install jq" >&2; return 1; }
+    case "$UPDATE_GITHUB_REPO" in
+        */*) ;;
+        *) echo "Некорректный UPDATE_GITHUB_REPO: $UPDATE_GITHUB_REPO (нужен owner/repo)" >&2; return 1 ;;
+    esac
+
+    local api="https://api.github.com/repos/$UPDATE_GITHUB_REPO/releases/latest"
+    echo "Запрашиваю последний релиз $UPDATE_GITHUB_REPO ..."
+    local json
+    json="$(http_get_stdout "$api" 2>/dev/null || true)"
+    [ -n "$json" ] || { echo "GitHub недоступен. Проверьте интернет у роутера (pc-router-status) и повторите." >&2; return 1; }
+
+    local tag
+    tag="$(printf '%s' "$json" | jq -r '.tag_name // empty')"
+    [ -n "$tag" ] || { echo "GitHub не вернул tag_name (релиз ещё не опубликован?)" >&2; return 1; }
+    echo "Последний релиз: $tag"
+    print_build_info
+
+    # Образ под тип загрузки этого устройства: UEFI -> combined-efi, иначе combined
+    local asset_pattern
+    if [ -d /sys/firmware/efi ]; then
+        asset_pattern="combined-efi.img.gz"
+    else
+        asset_pattern="combined.img.gz"
+    fi
+    local asset_url asset_name asset_size
+    asset_url="$(printf '%s' "$json" | jq -r --arg p "$asset_pattern" \
+        '.assets[] | select(.name | contains($p)) | .browser_download_url' | head -n1)"
+    asset_name="$(printf '%s' "$json" | jq -r --arg p "$asset_pattern" \
+        '.assets[] | select(.name | contains($p)) | .name' | head -n1)"
+    asset_size="$(printf '%s' "$json" | jq -r --arg p "$asset_pattern" \
+        '.assets[] | select(.name | contains($p)) | .size' | head -n1)"
+    if [ -z "$asset_url" ] || [ -z "$asset_name" ]; then
+        echo "В релизе $tag нет образа *$asset_pattern*. Доступные ассеты:" >&2
+        printf '%s' "$json" | jq -r '.assets[].name' >&2 2>/dev/null || true
+        return 1
+    fi
+    local sums_url
+    sums_url="$(printf '%s' "$json" | jq -r '.assets[] | select(.name=="sha256sums.txt") | .browser_download_url' | head -n1)"
+    [ -n "$sums_url" ] || { echo "В релизе нет sha256sums.txt — отказываюсь качать без проверки целостности." >&2; return 1; }
+
+    # Куда качать: внешнее хранилище предпочтительнее /tmp (меньше RAM)
+    local base_dir dl_dir
+    base_dir="$(pcr_storage_base)"
+    dl_dir="$base_dir/updates"
+    mkdir -p "$dl_dir" 2>/dev/null || dl_dir="/tmp"
+    # Проверка места (с запасом 20%)
+    local need_kb free_kb
+    need_kb=$(( ${asset_size:-0} / 1024 * 12 / 10 + 10240 ))
+    free_kb="$(free_kb_for "$dl_dir" || echo 0)"
+    if [ "$free_kb" -gt 0 ] && [ "$need_kb" -gt "$free_kb" ]; then
+        echo "ОШИБКА: недостаточно места в $dl_dir (надо ~$((need_kb/1024)) МБ, свободно ~$((free_kb/1024)) МБ)" >&2
+        return 1
+    fi
+
+    local target="$dl_dir/$asset_name"
+    echo "Скачиваю $asset_name ($asset_size байт) в $target ..."
+    http_get "$asset_url" "$target" || { echo "Скачивание не удалось" >&2; return 1; }
+    http_get "$sums_url" "$dl_dir/sha256sums.txt" || { echo "Не скачался sha256sums.txt" >&2; return 1; }
+    if verify_sha256 "$target" "$dl_dir/sha256sums.txt"; then
+        echo "sha256 совпадает с релизным sha256sums.txt"
+    else
+        echo "ОШИБКА: sha256 загруженного файла не совпадает! Не применяю." >&2
+        return 1
+    fi
+    echo "Файл сохранён для возможного отката: $target"
+
+    do_system_update_file "$target" "$asset_name"
+}
+
+# --- разбор аргументов ---
+MODE="docker"
+LOCAL_FILE=""
+ASSUME_YES=0
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --docker) MODE="docker"; shift ;;
+        --check|-c) MODE="check"; shift ;;
+        --system) MODE="system"; shift ;;
+        --file) LOCAL_FILE="${2:-}"; MODE="system"; shift 2 ;;
+        --yes|-y) ASSUME_YES=1; shift ;;
+        --dry-run) DRY_RUN=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Неизвестный аргумент: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+case "$MODE" in
+    docker) do_docker_update ;;
+    check) do_check ;;
+    system)
+        export ASSUME_YES DRY_RUN
+        if [ -n "$LOCAL_FILE" ]; then
+            do_system_update_file "$LOCAL_FILE"
+        else
+            do_system_update_github
+        fi
         ;;
-    -h|--help)
-        echo "Использование: pc-router-update [--check]"
-        ;;
-    "")
-        echo "Обновляю образы Docker-сервисов (HA config в $PCR_FALLBACK_STORAGE/… и на внешнем диске не меняется)..."
-        # Предварительный бэкап конфига HA — обязательная страховка перед обновлением.
-        /usr/sbin/pc-router-ha backup >/dev/null 2>&1 || echo "Предупреждение: автобэкап перед обновлением не удался"
-        /usr/libexec/pc-router/services.sh update
-        echo "Готово. Проверка: pc-router-status ; логи HA: pc-router-ha logs"
-        ;;
-    *)
-        echo "Неизвестный аргумент: $1" >&2; exit 2 ;;
 esac

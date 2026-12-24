@@ -206,14 +206,29 @@ sudo ./install.sh write --image out/pc-router-openwrt-24.10.2-x86-64-generic-com
 ```bash
 # На самом роутере (по SSH):
 pc-router-update                 # свежие Docker-образы HA/FileBrowser (с автобэкапом конфига)
+pc-router-update --check         # версии + есть ли новый релиз на GitHub
+pc-router-update --system        # ОБНОВИТЬ ПРОШИВКУ: скачать релиз с GitHub, проверить sha256, sysupgrade
+pc-router-update --system --file /mnt/storage/updates/pc-router-....img.gz
+                                 # обновиться из УЖЕ СКАЧАННОГО файла (с Windows через Samba-раздел)
 pc-router-ha backup              # ручной бэкап HA + FileBrowser БД + конфиги (0600)
 pc-router-ha restore <файл> --yes
 pc-router-status                 # диагностика одной командой (--json тоже есть)
 ```
 
-Прошивка OpenWrt обновляется sysupgrade-образом, собранным тем же
-`build-openwrt-image.sh` (конфиги и данные на внешнем диске сохраняются):
-LuCI → Система → Флеш-прошивка, либо `sysupgrade <образ>`.
+Релизы собираются GitHub Actions (`.github/workflows/build-release.yml`:
+вкладка Actions → Run workflow с тегом, либо push тега `v*`). sysupgrade без
+`-n` сохраняет ваши конфиги, пароли и данные хранилища; скачанный файл в
+`/mnt/storage/updates` — готовый откат на предыдущую версию. Подробно —
+[docs/UPDATES.md](docs/UPDATES.md).
+
+**Стереть основную ОС (Windows) из уже работающей OpenWrt** — отдельной командой
+(диск с Windows находится сам, защиты от стирания диска системы/хранилища встроены):
+
+```sh
+pc-router-erase-os --windows --dry-run   # посмотреть план
+pc-router-erase-os --windows             # стереть диск с Windows (подтверждение ERASE-<диск>)
+pc-router-erase-os --windows --full      # полная перезапись нулями (медленно, безвозвратно)
+```
 
 ---
 
@@ -299,7 +314,7 @@ openwrt/files/             overlay в образ: службы, hotplug, uci-def
 docker-compose.yml         те же сервисы для QEMU/внешнего запуска
 homeassistant/             базовая configuration.yaml (копируется при сборке)
 tests/                     unittest по всему выше
-docs/                      HOMEASSISTANT.md, TROUBLESHOOTING.md, ARCHITECTURE.md, WINDOWS.md
+docs/                      HOMEASSISTANT.md, TROUBLESHOOTING.md, ARCHITECTURE.md, WINDOWS.md, UPDATES.md
 windows/                   build-image.ps1, qemu-test.ps1, build-in-wsl.sh (сборка/тест из Windows)
 ```
 

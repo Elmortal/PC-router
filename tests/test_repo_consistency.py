@@ -62,7 +62,9 @@ class TestShellSyntax(unittest.TestCase):
                     "openwrt/files/usr/sbin/pc-router-status",
                     "openwrt/files/usr/sbin/pc-router-speed",
                     "openwrt/files/etc/init.d/pc-router-tune",
-                    "windows/build-in-wsl.sh"]:
+                    "windows/build-in-wsl.sh",
+                    "openwrt/files/usr/sbin/pc-router-erase-os",
+                    "openwrt/files/usr/sbin/pc-router-update"]:
             mode = os.stat(ROOT / rel).st_mode
             self.assertTrue(mode & stat.S_IXUSR, f"{rel} не исполняемый")
 
@@ -112,6 +114,9 @@ class TestWizardAndBuildDryRun(unittest.TestCase):
             ha = (overlay / "etc/pc-router/homeassistant-configuration.yaml").read_text()
             self.assertIn("Europe/Amsterdam", ha)
             self.assertNotIn("__TIME_ZONE__", ha)
+            build_info = (overlay / "etc/pc-router/build-info.env").read_text()
+            self.assertIn("BUILD_OPENWRT_VERSION=", build_info)
+            self.assertIn("BUILD_GIT_COMMIT=", build_info)
             secrets_mode = oct(os.stat(overlay / "etc/pc-router/secrets.env").st_mode)[-3:]
             self.assertEqual(secrets_mode, "600")
 
@@ -238,7 +243,7 @@ class TestOverlayAndDocs(unittest.TestCase):
     def test_readme_key_sections(self):
         readme = read("README.md")
         for needle in ["OpenWrt", "Home Assistant", "setup-wizard", "build-openwrt-image",
-                       "write-image", "192.168.5.1", "qemu-test", "WINDOWS.md", "build-image.ps1", "write-to-computer.ps1"]:
+                       "write-image", "192.168.5.1", "qemu-test", "WINDOWS.md", "build-image.ps1", "write-to-computer.ps1", "pc-router-erase-os", "pc-router-update --system"]:
             self.assertIn(needle, readme, f"В README нет раздела/упоминания: {needle}")
 
 
@@ -374,6 +379,108 @@ class TestWindowsSupport(unittest.TestCase):
         doc = read("docs/WINDOWS.md")
         for needle in ["WSL", "Rufus", "DD", "192.168.0.1", "build-image.ps1", "qemu-test.ps1", "write-to-computer.ps1", "pc-router-install-to-disk"]:
             self.assertIn(needle, doc, needle)
+
+
+class TestUpdateAndEraseSimulation(unittest.TestCase):
+    """Симуляция on-device pc-router-update/erase-os с подменой curl/sysupgrade."""
+
+    def _prepare_sim(self, td):
+        import shutil
+        sim_root = td / "root"
+        lib = sim_root / "usr/libexec/pc-router"
+        sbin = sim_root / "usr/sbin"
+        lib.mkdir(parents=True); sbin.mkdir(parents=True)
+        etc = sim_root / "etc/pc-router"; etc.mkdir(parents=True)
+        for src, dst_dir in [(ROOT / "openwrt/files/usr/libexec/pc-router/common.sh", lib),
+                             (ROOT / "openwrt/files/usr/sbin/pc-router-update", sbin),
+                             (ROOT / "openwrt/files/usr/sbin/pc-router-erase-os", sbin)]:
+            shutil.copy(src, dst_dir / src.name)
+        for f in list(lib.glob("*.sh")) + list(sbin.iterdir()):
+            txt = f.read_text(encoding="utf-8")
+            txt = txt.replace("/usr/libexec/pc-router", str(lib))
+            txt = txt.replace("/usr/sbin", str(sbin))
+            txt = txt.replace("/etc/pc-router", str(etc))
+            txt = txt.replace("/opt/pc-router", str(sim_root / "opt/pc-router"))
+            f.write_text(txt, encoding="utf-8")
+        (etc / "pc-router.env").write_text(
+            f"STORAGE_MOUNT='{td}/mnt/storage'\nUPDATE_GITHUB_REPO='Elmortal/PC-router'\nLAN_IP='192.168.5.1'\n",
+            encoding="utf-8")
+        return sim_root, sbin
+
+    def test_system_update_dry_run_with_stub_curl(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            sim_root, sbin = self._prepare_sim(td)
+            fixtures = td / "fixtures"; fixtures.mkdir()
+            state = td / "state"; state.mkdir()
+            fake = b"PC-ROUTER-FAKE-IMAGE-COMBINED"
+            fake_efi = b"PC-ROUTER-FAKE-IMAGE-EFI"
+            (fixtures / "combined.img.gz").write_bytes(fake)
+            (fixtures / "combined-efi.img.gz").write_bytes(fake_efi)
+            def sha(b): return hashlib.sha256(b).hexdigest()
+            sums = (f"{sha(fake)}  pc-router-openwrt-24.10.2-x86-64-generic-combined.img.gz\n"
+                    f"{sha(fake_efi)}  pc-router-openwrt-24.10.2-x86-64-generic-combined-efi.img.gz\n")
+            (fixtures / "sha256sums.txt").write_text(sums, encoding="utf-8")
+            release = {"tag_name": "v2026.12.24", "assets": [
+                {"name": "pc-router-openwrt-24.10.2-x86-64-generic-combined.img.gz",
+                 "browser_download_url": "https://example.invalid/combined.img.gz", "size": len(fake)},
+                {"name": "pc-router-openwrt-24.10.2-x86-64-generic-combined-efi.img.gz",
+                 "browser_download_url": "https://example.invalid/combined-efi.img.gz", "size": len(fake_efi)},
+                {"name": "sha256sums.txt",
+                 "browser_download_url": "https://example.invalid/sha256sums.txt", "size": len(sums)},
+            ]}
+            (fixtures / "release.json").write_text(json.dumps(release), encoding="utf-8")
+            stub_bin = td / "bin"; stub_bin.mkdir()
+            (stub_bin / "curl").write_text("""#!/bin/sh
+out=""; url=""; prev=""
+for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; case "$a" in http*) url="$a";; esac; prev="$a"; done
+case "$url" in
+  *api.github.com*) cat "$SIM_FIXTURES/release.json" ;;
+  *sha256sums.txt*) cp "$SIM_FIXTURES/sha256sums.txt" "$out" ;;
+  *combined-efi*) cp "$SIM_FIXTURES/combined-efi.img.gz" "$out" ;;
+  *combined*) cp "$SIM_FIXTURES/combined.img.gz" "$out" ;;
+  *) echo "unexpected url: $url" >&2; exit 1 ;;
+esac
+""", encoding="utf-8")
+            (stub_bin / "sysupgrade").write_text('#!/bin/sh\necho "sysupgrade $*" >> "$SIM_STATE/sysupgrade.log"\n', encoding="utf-8")
+            (stub_bin / "logger").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            for f in stub_bin.iterdir():
+                f.chmod(0o755)
+            env = {"PATH": f"{stub_bin}:/usr/bin:/bin", "SIM_STATE": str(state), "SIM_FIXTURES": str(fixtures)}
+            r = run(["sh", str(sbin / "pc-router-update"), "--system", "--dry-run"], env=env, timeout=90)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("Последний релиз: v2026.12.24", r.stdout)
+            self.assertIn("sha256 совпадает", r.stdout)
+            self.assertIn("[dry-run] sysupgrade НЕ выполняется", r.stdout)
+            self.assertFalse((state / "sysupgrade.log").exists(), "в dry-run sysupgrade вызываться не должен")
+
+    def test_erase_os_dry_run(self):
+        with tempfile.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            sim_root, sbin = self._prepare_sim(td)
+            r = run(["sh", str(sbin / "pc-router-erase-os"), "--device", "/dev/sdz", "--dry-run"])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("[dry-run] План", r.stdout)
+            self.assertIn("ERASE-sdz", r.stdout)
+
+    def test_release_workflow(self):
+        wf = read(".github/workflows/build-release.yml")
+        for needle in ["build-openwrt-image.sh", "action-gh-release", "sha256sums", "workflow_dispatch"]:
+            self.assertIn(needle, wf, needle)
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("PyYAML не установлен")
+        for rel in [".github/workflows/build-release.yml", ".github/workflows/ci.yml"]:
+            data = yaml.safe_load(read(rel))
+            self.assertIn("jobs", data, rel)
+        upd = read("openwrt/files/usr/sbin/pc-router-update")
+        for needle in ["api.github.com", "sysupgrade", "verify_sha256", "--file"]:
+            self.assertIn(needle, upd, needle)
+        erase = read("openwrt/files/usr/sbin/pc-router-erase-os")
+        for needle in ["ERASE-", "root_disk_name", "STORAGE_MOUNT", "--windows"]:
+            self.assertIn(needle, erase, needle)
 
 
 
