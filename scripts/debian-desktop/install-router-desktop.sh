@@ -17,7 +17,8 @@
 #   * WireGuard (pc-router-vpn, файловый бэкенд) и панель
 #     (scripts/debian-desktop/pc-router-panel.py, порт 80);
 #   * релей по выбору: frp на вашем VPS (FRP_SERVER_ADDR), Cloudflare Tunnel
-#     (токен или локальный) или Tailscale бесплатно без карты (TAILSCALE_AUTHKEY).
+#     (токен или локальный). Tailscale включён по умолчанию (бесплатно, без
+#     карты): ENABLE_TAILSCALE=0 — выключить, TAILSCALE_AUTHKEY — автовход.
 #
 # Запуск на целевом ПК (Debian 12 или новее, Ubuntu 24.04+):
 #   sudo AP_SSID=PC-Router AP_PASSWORD=... UPLINK_SSID=MainRouter UPLINK_PASSWORD=... \
@@ -64,6 +65,7 @@ CLOUDFLARED_VERSION="${CLOUDFLARED_VERSION:-2024.12.2}"
 CLOUDFLARE_CREDENTIALS_JSON="${CLOUDFLARE_CREDENTIALS_JSON:-}"
 CLOUDFLARE_HOME_DOMAIN="${CLOUDFLARE_HOME_DOMAIN:-}"
 CLOUDFLARE_PANEL_DOMAIN="${CLOUDFLARE_PANEL_DOMAIN:-}"
+ENABLE_TAILSCALE="${ENABLE_TAILSCALE:-1}"
 TAILSCALE_AUTHKEY="${TAILSCALE_AUTHKEY:-}"
 TAILSCALE_HOSTNAME="${TAILSCALE_HOSTNAME:-pc-router}"
 PANEL_DIR="/opt/pc-router"
@@ -75,8 +77,12 @@ done
 log() { echo "==> $*"; }
 redact_secrets() { # $1 без значений секретов — для dry-run вывода (его часто прикладывают к багам)
     local s="$1" v
+    local val
     for v in AP_PASSWORD UPLINK_PASSWORD DESKTOP_PASSWORD FRP_TOKEN CLOUDFLARE_TUNNEL_TOKEN CLOUDFLARE_CREDENTIALS_JSON TAILSCALE_AUTHKEY; do
-        if [ -n "${!v}" ]; then s="${s//"${!v}"/***}"; fi
+        val="${!v}"
+        # Короткие значения (напр. дефолтный пароль = имя пользователя "router")
+        # не маскируем, иначе правим невинные слова вроде pc-router в выводе.
+        if [ "${#val}" -ge 8 ]; then s="${s//"$val"/***}"; fi
     done
     printf '%s' "$s"
 }
@@ -105,6 +111,7 @@ case "$LAN_IP" in
 esac
 [ "$(printf '%s' "$LAN_IP" | awk -F. '{print NF}')" = "4" ] || die "LAN_IP='$LAN_IP' — не IPv4-адрес"
 [ "$LAN_NETMASK" = "255.255.255.0" ] || die "LAN_NETMASK='$LAN_NETMASK': десктопный профиль рассчитан на /24 (255.255.255.0)"
+case "$ENABLE_TAILSCALE" in 0|1) ;; *) die "ENABLE_TAILSCALE='$ENABLE_TAILSCALE' должен быть 0 или 1" ;; esac
 WIFI_COUNTRY="$(printf '%s' "$WIFI_COUNTRY" | tr '[:lower:]' '[:upper:]')"
 case "$WIFI_COUNTRY" in
     [A-Z][A-Z]) ;;
@@ -425,9 +432,6 @@ EOF
 elif [ -n "$CLOUDFLARE_CREDENTIALS_JSON" ]; then
     echo "  Cloudflare (local): https://$CLOUDFLARE_HOME_DOMAIN -> HA · https://$CLOUDFLARE_PANEL_DOMAIN -> панель (DNS-маршруты создаются `cloudflared tunnel route dns` на вашем ПК)"
 fi
-if [ -n "$TAILSCALE_AUTHKEY" ]; then
-    echo "  Tailscale:   имя $TAILSCALE_HOSTNAME.<tailnet>.ts.net (MagicDNS) с приложения Tailscale; маршруты LAN одобрите в админке"
-fi
 cf_arch="$(uname -m)"; case "$cf_arch" in x86_64) cf_arch="amd64" ;; aarch64|arm64) cf_arch="arm64" ;; esac
 if [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then
     log "[8/9] Cloudflare Tunnel (KeenDNS-аналог без VPS): маршруты home.* -> :8123 задаются в Zero Trust"
@@ -499,19 +503,36 @@ WantedBy=multi-user.target
 EOF
     run systemctl enable pc-router-cloudflared
     run systemctl restart pc-router-cloudflared || log "ВНИМАНИЕ: cloudflared не перезапустился — см. journalctl -u pc-router-cloudflared -n 20"
-elif [ -n "$TAILSCALE_AUTHKEY" ]; then
-    log "[8/9] Tailscale (полностью бесплатно, без карты): MagicDNS-имя $TAILSCALE_HOSTNAME"
-    run sh -c 'curl -fsSL https://tailscale.com/install.sh | sh'
-    run systemctl enable --now tailscaled
-    run mkdir -p /etc/tailscale
-    write_file /etc/tailscale/authkey <<EOF
+fi
+# Tailscale включён ПО УМОЛЧАНИЮ (бесплатно, без карты и без VPS) и ставится
+# независимо от выбранного выше релея; выключение: ENABLE_TAILSCALE=0.
+# Сбои установки/входа НЕ прерывают установщик: панель и остальные сервисы
+# важнее, а Tailscale всегда можно поднять одной командой позже.
+if [ "$ENABLE_TAILSCALE" != "0" ]; then
+    log "[8/9] Tailscale (по умолчанию включён): MagicDNS-имя $TAILSCALE_HOSTNAME"
+    if run sh -c 'curl -fsSL https://tailscale.com/install.sh | sh'; then
+        run systemctl enable --now tailscaled || log "ВНИМАНИЕ: tailscaled не запустился — см. journalctl -u tailscaled -n 20"
+        if [ -n "$TAILSCALE_AUTHKEY" ]; then
+            run mkdir -p /etc/tailscale
+            write_file /etc/tailscale/authkey <<EOF
 $TAILSCALE_AUTHKEY
 EOF
-    run chmod 600 /etc/tailscale/authkey
-    run tailscale up --hostname="$TAILSCALE_HOSTNAME" --accept-dns=false --accept-routes=false --ssh=false --advertise-routes="$LAN_PREFIX.0/24" --authkey="$TAILSCALE_AUTHKEY"
-    echo "Маршруты $LAN_PREFIX.0/24 одобрите в админке Tailscale: Machines -> $TAILSCALE_HOSTNAME -> Edit route approval"
+            run chmod 600 /etc/tailscale/authkey
+            run tailscale up --hostname="$TAILSCALE_HOSTNAME" --accept-dns=false --accept-routes=false --ssh=false --advertise-routes="$LAN_PREFIX.0/24" --authkey="$TAILSCALE_AUTHKEY" \
+                || log "ВНИМАНИЕ: вход Tailscale по authkey не удался (ключ истёк/неверен?) — вручную: sudo tailscale up --hostname=$TAILSCALE_HOSTNAME --accept-dns=false --accept-routes=false --ssh=false --advertise-routes=$LAN_PREFIX.0/24"
+        else
+            # Без authkey вход интерактивный: запускаем его ограниченно по времени
+            # (ссылка для входа появится в выводе), чтобы установщик не завис.
+            log "Tailscale: войдите по ссылке, которая появится ниже (или позже: sudo tailscale up --hostname=$TAILSCALE_HOSTNAME)"
+            run timeout 25 tailscale up --hostname="$TAILSCALE_HOSTNAME" --accept-dns=false --accept-routes=false --ssh=false --advertise-routes="$LAN_PREFIX.0/24" || true
+        fi
+        echo "Маршруты $LAN_PREFIX.0/24 одобрите в админке Tailscale: Machines -> $TAILSCALE_HOSTNAME -> Edit route approval"
+        echo "Tailscale: имя $TAILSCALE_HOSTNAME.<tailnet>.ts.net (MagicDNS) с приложения Tailscale на телефоне/ПК"
+    else
+        log "ВНИМАНИЕ: не удалось установить Tailscale (нет интернета?) — позже: curl -fsSL https://tailscale.com/install.sh | sudo sh; sudo tailscale up --hostname=$TAILSCALE_HOSTNAME"
+    fi
 else
-    log "[8/9] Релей не задан (ни FRP_SERVER_ADDR, ни Cloudflare, ни Tailscale) — пропуск"
+    log "[8/9] Tailscale выключен (ENABLE_TAILSCALE=0)"
 fi
 
 # ── 9. Панель + киоск KDE ────────────────────────────────────────────────────

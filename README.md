@@ -232,7 +232,7 @@ Cloudflare Tunnel (`ENABLE_CLOUDFLARE=1`): cloudflared сам подключае
 буквальный KeenDNS. Два режима: токен Zero Trust **или** локальный туннель без
 Zero Trust и без карты (credentials JSON от `cloudflared tunnel create` +
 домены маршрутов в конфиге) — см. docs/REMOTE_ACCESS.md. А самый простой
-полностью бесплатный вариант без карты — **Tailscale** (`ENABLE_TAILSCALE=1`):
+полностью бесплатный вариант без карты — **Tailscale** (включён по умолчанию; `ENABLE_TAILSCALE=0` — выключить):
 Personal-план бесплатен навсегда, устройство получает MagicDNS-имя
 `pc-router.<tailnet>.ts.net`, с приложения Tailscale на телефоне доступны
 HA, панель и (после одобрения) вся LAN.

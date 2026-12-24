@@ -12,7 +12,7 @@ WireGuard VPN-сервер (без облака производителя).
 | Красивая веб-панель роутера | `http://<LAN_IP>/pc-router.html` — тёмная панель: интернет, живой график скорости, устройства, сервисы, VPN/DDNS (опрос каждые 5 секунд) |
 | Гостевая WiFi-сеть | `ENABLE_GUEST_WIFI=1` — отдельная SSID, клиенты изолированы и видят только интернет |
 | VPN-сервер (WireGuard/OpenVPN/IPsec) | `ENABLE_VPN=1` (по умолчанию): WireGuard-сервер, ключи генерируются **на вашем устройстве**, клиент добавляется одной командой `pc-router-vpn add-client` |
-| KeenDNS (личный домен + облачный релей, работает без белого IP) | Три варианта без облака Keenetic: **Tailscale** (`ENABLE_TAILSCALE=1`, полностью бесплатно и без карты), **Cloudflare Tunnel** (`ENABLE_CLOUDFLARE=1`, без VPS) и свой релей frp на вашем VPS (`ENABLE_RELAY=1`) + Caddy. Все работают за CGNAT. Плюс WireGuard+DDNS для полного LAN-доступа, когда публичный IP есть |
+| KeenDNS (личный домен + облачный релей, работает без белого IP) | Три варианта без облака Keenetic: **Tailscale** (включён по умолчанию — `ENABLE_TAILSCALE=0` выключает; полностью бесплатно и без карты), **Cloudflare Tunnel** (`ENABLE_CLOUDFLARE=1`, без VPS) и свой релей frp на вашем VPS (`ENABLE_RELAY=1`) + Caddy. Все работают за CGNAT. Плюс WireGuard+DDNS для полного LAN-доступа, когда публичный IP есть |
 | DDNS | `ENABLE_DDNS=1` + duckdns/custom update_url |
 | Торрент-клиент | `ENABLE_TORRENT=1` — Transmission, веб-интерфейс `:9091`, загрузки в `<storage>/torrents` |
 | DLNA / медиатека для ТВ | `ENABLE_DLNA=1` (minidlna) |
@@ -120,8 +120,9 @@ KeenDNS у Keenetic — это личный домен (ваш_роутер.keen
 3. **Cloudflare Tunnel** — бесплатно и без VPS: нужен только аккаунт Cloudflare
    и ваш домен на её DNS. Реализован в образе (`ENABLE_CLOUDFLARE=1`), подробно ниже.
 4. **Tailscale** — полностью бесплатный Personal-план (до 100 устройств),
-   карта не нужна; контрольный сервер чужой. Реализован в образе
-   (`ENABLE_TAILSCALE=1`), подробно ниже. Это самый простой вариант, если
+   карта не нужна; контрольный сервер чужой. Реализован в образе и включён
+   по умолчанию (`ENABLE_TAILSCALE=1`; выключение — `ENABLE_TAILSCALE=0`),
+   подробно ниже. Это самый простой вариант, если
    Cloudflare по каким-то причинам недоступен.
 
 WireGuard+DDNS (разделы выше) и frp не исключают друг друга: WireGuard даёт
@@ -275,9 +276,10 @@ Tailscale SaaS, но это только координация ключей; с
 2. **Auth-key (быстрый путь).** В админке: **Settings → Keys → Generate auth key**
    (можно reusable — тогда ключ переживёт переустановку; срок действия по умолчанию 90 дней).
    Длинный ключ вида `tskey-auth-...` — это секрет для шага 3.
-3. **Роутер.** В `config.env`: `ENABLE_TAILSCALE=1` (имя устройства —
-   `TAILSCALE_HOSTNAME=pc-router` по умолчанию, маршруты LAN анонсируются
-   сами в режиме routed). В `config.secrets.env`: `TAILSCALE_AUTHKEY=<ключ>`.
+3. **Роутер.** Tailscale уже включён по умолчанию (`ENABLE_TAILSCALE=1`)
+   (имя устройства — `TAILSCALE_HOSTNAME=pc-router` по умолчанию, маршруты
+   LAN анонсируются сами в режиме routed). В `config.secrets.env` можно
+   указать `TAILSCALE_AUTHKEY=<ключ>` для автоматического входа.
    Пересоберите/обновите образ. Бинарники: пакет `tailscale` ставится в образ,
    а если его не оказалось — служба сама скачает их с pkgs.tailscale.com
    при первом старте (нужен интернет). Без authkey тоже работает: в логе

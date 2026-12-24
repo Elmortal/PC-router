@@ -68,7 +68,7 @@ sudo AP_SSID=PC-Router AP_PASSWORD='ваш-пароль-wifi' \
   Этот каталог и нужно включать в бэкап системы рядом с конфигом HA.
 | Панель управления | `scripts/debian-desktop/pc-router-panel.py` на порту 80 — та же страница и JSON, что в OpenWrt-профиле |
 | VPN | WireGuard тем же `pc-router-vpn` (файловый бэкенд: `/etc/wireguard/wg0.conf`, `wg-quick@wg0`) |
-| Удалённый доступ без публичного IP | frp на своём VPS (`FRP_SERVER_ADDR=...`), Cloudflare Tunnel (токен или локальный) или Tailscale бесплатно без карты (`TAILSCALE_AUTHKEY=...`) — см. REMOTE_ACCESS.md |
+| Удалённый доступ без публичного IP | **Tailscale включён по умолчанию** (бесплатно, без карты; вход по ссылке из вывода установщика или автоматически при `TAILSCALE_AUTHKEY=...`; выключение — `ENABLE_TAILSCALE=0`), плюс frp на своём VPS (`FRP_SERVER_ADDR=...`) и Cloudflare Tunnel (токен или локальный) — см. REMOTE_ACCESS.md |
 | Обновления | `apt update && apt upgrade`; HA — `docker pull` + перезапуск юнитов; панель — `git pull` и `systemctl restart pc-router-panel` |
 
 ### Ограничения (честно)

@@ -190,6 +190,18 @@ print_json() {
     vpn_peers="$(uci -q show network 2>/dev/null | grep -cE '^network\.[^.]+\.public_key=' || true)"
     case "$vpn_peers" in (*[!0-9]*|'') vpn_peers=0 ;; esac
 
+    # Tailscale: enabled в конфиге не равно «туннель поднят» — проверяем
+    # BackendState, иначе плитка на панели врёт про доступ извне.
+    local tailscale_running_v="false" ts_bin ts_path
+    if pcr_is_enabled ENABLE_TAILSCALE; then
+        for ts_path in /usr/bin/tailscale /mnt/storage/tailscale/tailscale /tmp/tailscale/tailscale; do
+            [ -x "$ts_path" ] && { ts_bin="$ts_path"; break; }
+        done
+        if [ -n "${ts_bin:-}" ]; then
+            [ "$("$ts_bin" status --json 2>/dev/null | jq -r '.BackendState // ""' 2>/dev/null || echo '')" = "Running" ] && tailscale_running_v="true"
+        fi
+    fi
+
     # Информация о сборке образа (BUILD_TAG — тег релиза, если собирали по тегу)
     local bi_openwrt="" bi_commit="" bi_date="" bi_tag=""
     if [ -r /etc/pc-router/build-info.env ]; then
@@ -236,7 +248,7 @@ print_json() {
         --arg relay_ha_port "${FRP_REMOTE_HA_PORT:-}" \
         --arg relay_panel_port "${FRP_REMOTE_PANEL_PORT:-}" \
         --argjson cloudflare_enabled "$(bool_env ENABLE_CLOUDFLARE)" \
-        --argjson tailscale_enabled "$(bool_env ENABLE_TAILSCALE)" \
+        --argjson tailscale_enabled "$tailscale_running_v" \
         --arg bi_openwrt "$bi_openwrt" --arg bi_commit "$bi_commit" \
         --arg bi_date "$bi_date" --arg bi_tag "$bi_tag" \
         '{mode:$mode, lan_ip:$lan_ip, hostname:$hostname,

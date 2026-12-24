@@ -503,12 +503,20 @@ class TestCloudflareLocalTunnel(unittest.TestCase):
 
 
 class TestTailscale(unittest.TestCase):
-    def test_tailscale_default_off(self):
+    def test_tailscale_default_on_and_opt_out(self):
+        # Tailscale включён по умолчанию (бесплатно, без карты): без явного
+        # ENABLE_TAILSCALE готовый конфиг уже содержит tailscale-сервисы.
         cfg = base_cfg()
         self.assertEqual(gen.validate(cfg), [])
         s = gen.summary_dict(cfg)
-        self.assertFalse(s["remote_access"]["tailscale"]["enabled"])
-        self.assertFalse(s["services"]["tailscale"])
+        self.assertTrue(s["remote_access"]["tailscale"]["enabled"])
+        self.assertTrue(s["services"]["tailscale"])
+        # Явное выключение возвращает старое поведение.
+        cfg_off = base_cfg(ENABLE_TAILSCALE="0")
+        self.assertEqual(gen.validate(cfg_off), [])
+        s_off = gen.summary_dict(cfg_off)
+        self.assertFalse(s_off["remote_access"]["tailscale"]["enabled"])
+        self.assertFalse(s_off["services"]["tailscale"])
 
     def test_tailscale_routed_outputs(self):
         cfg = base_cfg(ENABLE_TAILSCALE="1",
@@ -558,7 +566,7 @@ class TestTailscale(unittest.TestCase):
         net = gen.gen_network(cfg)
         self.assertIn("config interface 'tailscale'", net)
         self.assertIn("option device 'tailscale0'", net)
-        cfg_off = base_cfg()
+        cfg_off = base_cfg(ENABLE_TAILSCALE="0")
         self.assertNotIn("option name 'tailscale'", gen.gen_firewall(cfg_off))
         self.assertNotIn("tailscale0", gen.gen_network(cfg_off))
 

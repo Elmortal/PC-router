@@ -6,108 +6,141 @@
 <title>PC-router — панель управления</title>
 <style>
   :root{
-    --bg:#edf1f6; --card:#ffffff; --line:#e2e8f0; --line2:#eef2f7;
-    --txt:#13233a; --mut:#64748b; --faint:#94a3b8;
-    --accent:#0b84ff; --accent-d:#0668d6; --grn:#22b06b; --red:#ef4444; --org:#f59e0b;
-    --side:#0c1a2e; --side2:#12263f; --side-txt:#b9cbe2;
-    --radius:16px; --shadow:0 1px 2px rgba(16,24,40,.05),0 10px 28px rgba(16,24,40,.05);
+    --bg:#e9eef5; --card:#ffffff; --line:#dde6f0; --line2:#eef2f7;
+    --txt:#12253d; --mut:#5f7189; --faint:#93a5bc;
+    --accent:#0b84ff; --accent-d:#0668d6; --grn:#1fae62; --red:#ef4444; --org:#f59e0b;
+    --side:#0a1830; --side2:#142c4e; --side-txt:#b7cbe4;
+    --radius:18px;
+    --shadow:0 1px 2px rgba(13,38,76,.05),0 12px 32px rgba(13,38,76,.07);
+    --shadow-lg:0 2px 4px rgba(13,38,76,.06),0 22px 48px rgba(13,38,76,.13);
   }
   *{box-sizing:border-box}
   html{scroll-behavior:smooth}
-  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;background:var(--bg);color:var(--txt);margin:0}
-  a{color:var(--accent-d);text-decoration:none}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;color:var(--txt);margin:0;
+    background:
+      radial-gradient(1100px 520px at 88% -8%,rgba(11,132,255,.14),transparent 60%),
+      radial-gradient(900px 480px at -10% 12%,rgba(31,174,98,.10),transparent 55%),
+      linear-gradient(180deg,#f2f6fb 0%,var(--bg) 320px);}
+  ::selection{background:rgba(11,132,255,.22)}
+  a{color:var(--accent-d);text-decoration:none;transition:color .15s}
   a:hover{text-decoration:underline}
   code{background:#eef2f7;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:12px;font-family:ui-monospace,Menlo,Consolas,monospace}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+  ::-webkit-scrollbar{width:10px;height:10px}
+  ::-webkit-scrollbar-thumb{background:#c3d2e4;border-radius:6px;border:2px solid transparent;background-clip:padding-box}
+  ::-webkit-scrollbar-thumb:hover{background:#9db4cf;background-clip:padding-box}
+  ::-webkit-scrollbar-track{background:transparent}
 
   .layout{display:flex;min-height:100vh}
   /* ── Сайдбар (стиль Keenetic) ── */
-  .sidebar{width:232px;flex:0 0 232px;background:linear-gradient(180deg,var(--side2),var(--side));color:var(--side-txt);padding:22px 14px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column}
-  .brand{display:flex;align-items:center;gap:12px;padding:2px 8px 18px}
-  .logo{width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#2fbf71,#0b84ff);display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;font-size:15px;box-shadow:0 6px 16px rgba(11,132,255,.35);flex:0 0 auto}
-  .brand .bname{color:#fff;font-weight:700;font-size:17px;line-height:1.15}
-  .brand .bsub{font-size:11px;color:#7d94b3}
-  .nav{display:flex;flex-direction:column;gap:2px;margin-top:6px}
-  .nav-a{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:10px;color:var(--side-txt);font-size:14px;font-weight:500;border-left:3px solid transparent}
-  .nav-a:hover{background:rgba(255,255,255,.06);text-decoration:none;color:#fff}
-  .nav-a.active{background:rgba(255,255,255,.09);color:#fff;border-left-color:var(--accent)}
+  .sidebar{width:236px;flex:0 0 236px;color:var(--side-txt);padding:24px 14px;position:sticky;top:0;height:100vh;display:flex;flex-direction:column;
+    background:linear-gradient(165deg,var(--side2) 0%,var(--side) 55%,#071227 100%);
+    border-right:1px solid rgba(255,255,255,.07);box-shadow:6px 0 24px rgba(8,20,40,.18)}
+  .brand{display:flex;align-items:center;gap:12px;padding:2px 8px 20px}
+  .logo{width:44px;height:44px;border-radius:13px;background:linear-gradient(135deg,#2fbf71,#0b84ff);display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff;font-size:15px;box-shadow:0 8px 20px rgba(11,132,255,.4),inset 0 1px 0 rgba(255,255,255,.35);flex:0 0 auto}
+  .brand .bname{color:#fff;font-weight:700;font-size:17px;line-height:1.15;letter-spacing:.01em}
+  .brand .bsub{font-size:11px;color:#7e97b6;margin-top:1px}
+  .nav{display:flex;flex-direction:column;gap:3px;margin-top:4px}
+  .nav-a{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:11px;color:var(--side-txt);font-size:14px;font-weight:500;border-left:3px solid transparent;transition:background .15s,color .15s,transform .15s}
+  .nav-a:hover{background:rgba(255,255,255,.07);text-decoration:none;color:#fff;transform:translateX(2px)}
+  .nav-a.active{background:linear-gradient(90deg,rgba(11,132,255,.32),rgba(255,255,255,.09));color:#fff;border-left-color:var(--accent);box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
   .nav-a svg{flex:0 0 auto;opacity:.85}
-  .side-foot{margin-top:auto;padding:12px 8px 0;font-size:11.5px;color:#7d94b3;line-height:1.5}
+  .nav-a.active svg{opacity:1}
+  .side-foot{margin-top:auto;padding:14px 8px 0;font-size:11.5px;color:#7d94b3;line-height:1.55;border-top:1px solid rgba(255,255,255,.08)}
   .side-foot b{color:#cfe0f2;font-weight:600}
 
   /* ── Контент ── */
-  main{flex:1;min-width:0;padding:26px 28px 10px;max-width:1180px;margin:0 auto;width:100%}
-  .topbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:18px}
-  .topbar h1{font-size:26px;margin:0;font-weight:700;letter-spacing:-.01em}
-  .topbar .sub{color:var(--mut);font-size:13px;margin-top:2px}
+  main{flex:1;min-width:0;padding:28px 30px 10px;max-width:1220px;margin:0 auto;width:100%}
+  .topbar{display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;margin-bottom:20px}
+  .topbar h1{font-size:29px;margin:0;font-weight:800;letter-spacing:-.02em;line-height:1.1;
+    background:linear-gradient(90deg,#0e2a47,#0b84ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .topbar .sub{color:var(--mut);font-size:13px;margin-top:4px}
   .chips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-  .chip{background:var(--card);border:1px solid var(--line);border-radius:999px;padding:6px 13px;font-size:12px;color:var(--mut);box-shadow:var(--shadow)}
-  .chip b{color:var(--txt);font-weight:600}
-  #btn-refresh{background:var(--accent);border:0;color:#fff;border-radius:10px;padding:9px 18px;cursor:pointer;font-size:14px;font-weight:600;box-shadow:0 4px 12px rgba(11,132,255,.3)}
-  #btn-refresh:hover{background:var(--accent-d)}
+  .chip{background:rgba(255,255,255,.82);backdrop-filter:blur(6px);border:1px solid var(--line);border-radius:999px;padding:7px 14px;font-size:12px;color:var(--mut);box-shadow:var(--shadow)}
+  .chip b{color:var(--txt);font-weight:600;font-variant-numeric:tabular-nums}
+  #btn-refresh{background:linear-gradient(135deg,#1a90ff,#0668d6);border:0;color:#fff;border-radius:12px;padding:10px 19px;cursor:pointer;font-size:14px;font-weight:600;box-shadow:0 6px 16px rgba(11,132,255,.32);transition:transform .12s,box-shadow .12s,opacity .12s}
+  #btn-refresh:hover{box-shadow:0 8px 22px rgba(11,132,255,.42);transform:translateY(-1px)}
+  #btn-refresh:active{transform:translateY(0)}
+  #btn-refresh.busy{opacity:.65;pointer-events:none}
 
-  section{scroll-margin-top:18px;margin-bottom:18px}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;box-shadow:var(--shadow)}
-  .card h2{font-size:15px;color:var(--txt);margin:0 0 4px;font-weight:700}
+  section{scroll-margin-top:16px;margin-bottom:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:19px 21px;box-shadow:var(--shadow)}
+  .card h2{font-size:15px;color:var(--txt);margin:0 0 4px;font-weight:700;display:flex;align-items:center;gap:9px}
+  .card h2::before{content:"";width:4px;height:17px;border-radius:3px;background:linear-gradient(180deg,var(--accent),#2fbf71);flex:0 0 auto}
   .card .cap{color:var(--mut);font-size:12.5px;margin:0 0 12px}
   .big{font-size:21px;font-weight:700;letter-spacing:-.01em}
-  .small{color:var(--mut);font-size:12.5px;margin-top:4px;line-height:1.5}
+  .small{color:var(--mut);font-size:12.5px;margin-top:4px;line-height:1.55}
   .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px;vertical-align:1px}
-  .dot.ok{background:var(--grn);box-shadow:0 0 0 3px rgba(34,176,107,.18)}
+  .dot.ok{background:var(--grn);box-shadow:0 0 0 3px rgba(31,174,98,.2)}
   .dot.bad{background:var(--red);box-shadow:0 0 0 3px rgba(239,68,68,.18)}
   .dot.unk{background:#a5b4c6}
-  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(34,176,107,.45)}70%{box-shadow:0 0 0 9px rgba(34,176,107,0)}100%{box-shadow:0 0 0 0 rgba(34,176,107,0)}}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(31,174,98,.5)}70%{box-shadow:0 0 0 10px rgba(31,174,98,0)}100%{box-shadow:0 0 0 0 rgba(31,174,98,0)}}
   .dot.ok.pulse{animation:pulse 2.2s infinite}
 
   /* Hero: интернет + скорость */
-  .hero{background:linear-gradient(120deg,#0d2138,#123a63 60%,#0b5fae);color:#eaf3ff;border:0}
-  .hero-grid{display:grid;grid-template-columns:1.1fr 1.4fr;gap:20px;align-items:start}
-  .hero .st-inet{font-size:27px;font-weight:800;color:#fff}
+  .hero{position:relative;overflow:hidden;color:#eaf3ff;border:0;border-radius:20px;
+    background:radial-gradient(720px 300px at 85% -30%,rgba(47,191,113,.35),transparent 60%),linear-gradient(120deg,#081a2e,#0e3358 55%,#0a63b8);box-shadow:0 20px 44px rgba(8,32,66,.35)}
+  .hero::after{content:"";position:absolute;inset:0;background:radial-gradient(420px 220px at 8% 115%,rgba(11,132,255,.4),transparent 60%);pointer-events:none}
+  .hero-grid{position:relative;z-index:1;display:grid;grid-template-columns:1.1fr 1.4fr;gap:22px;align-items:start}
+  .hero .st-inet{font-size:28px;font-weight:800;color:#fff;letter-spacing:-.01em}
   .hero .small{color:#a9c6e8}
-  .speeds{display:flex;gap:26px;flex-wrap:wrap}
-  .speed .lab{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:#8fb4dd;font-weight:700}
-  .speed .val{font-size:25px;font-weight:800;color:#fff;margin-top:2px}
+  .mode-badge{display:inline-block;background:rgba(255,255,255,.13);border:1px solid rgba(255,255,255,.24);color:#dceeff;border-radius:999px;padding:4px 12px;font-size:12px;font-weight:600;backdrop-filter:blur(4px)}
+  .speeds{display:flex;gap:30px;flex-wrap:wrap}
+  .speed .lab{font-size:11px;text-transform:uppercase;letter-spacing:.09em;color:#8fb4dd;font-weight:700}
+  .speed .val{font-size:27px;font-weight:800;color:#fff;margin-top:2px;font-variant-numeric:tabular-nums;text-shadow:0 2px 10px rgba(0,0,0,.25)}
   .speed .val.down{color:#4ade80}
   .speed .val.up{color:#fbbf24}
-  #spark{width:100%;height:64px;display:block;margin-top:10px}
+  #spark{width:100%;height:64px;display:block;margin-top:10px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.09);border-radius:12px}
 
   .strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px;margin-bottom:18px}
-  .strip .card{padding:16px 20px}
-  .stat-num{font-size:30px;font-weight:800;letter-spacing:-.02em}
-  .stat-lab{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.07em;font-weight:700;margin-bottom:6px}
+  .strip .card{padding:17px 20px;transition:transform .16s,box-shadow .16s}
+  .strip .card:hover{transform:translateY(-2px);box-shadow:var(--shadow-lg)}
+  .stat-num{font-size:30px;font-weight:800;letter-spacing:-.02em;font-variant-numeric:tabular-nums;color:#0e2a47}
+  .stat-lab{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.08em;font-weight:700;margin-bottom:6px}
 
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:14px}
 
   /* Строки настроек (как в Keenetic) */
-  .tile{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line2)}
+  .tile{display:flex;align-items:center;gap:12px;padding:12px 6px;border-bottom:1px solid var(--line2);border-radius:10px;transition:background .13s}
   .tile:last-child{border-bottom:0}
+  .tile:hover{background:#f6faff}
   .tile .nm{font-weight:600;font-size:14px;min-width:130px}
   .tile .hint{color:var(--mut);font-size:12.5px;margin-left:auto;text-align:right}
-  .tile .go{font-size:12.5px;font-weight:600;white-space:nowrap;background:#eaf3ff;border:1px solid #cfe5ff;border-radius:999px;padding:5px 12px}
-  .tile .go:hover{background:#d9ebff;text-decoration:none}
-  .rowline{display:flex;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--line2);font-size:14px}
+  .tile .go{font-size:12.5px;font-weight:600;white-space:nowrap;color:var(--accent-d);background:#eaf3ff;border:1px solid #cfe5ff;border-radius:999px;padding:5px 13px;transition:background .13s,box-shadow .13s}
+  .tile .go:hover{background:#d9ebff;text-decoration:none;box-shadow:0 3px 10px rgba(11,132,255,.18)}
+  .rowline{display:flex;align-items:center;gap:12px;padding:12px 6px;border-bottom:1px solid var(--line2);border-radius:10px;font-size:14px;transition:background .13s}
   .rowline:last-child{border-bottom:0}
+  .rowline:hover{background:#f6faff}
   .rowline .lab{color:var(--mut)}
   .rowline .val{margin-left:auto;font-weight:600;text-align:right;word-break:break-all}
 
   table{width:100%;border-collapse:collapse;font-size:13.5px}
-  th{color:var(--faint);text-align:left;font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.06em;padding:6px 8px;border-bottom:1px solid var(--line)}
-  td{padding:8px;border-bottom:1px solid var(--line2);word-break:break-all}
-  tbody tr:hover td{background:#f8fafc}
+  th{color:var(--faint);text-align:left;font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.06em;padding:7px 8px;border-bottom:1px solid var(--line)}
+  td{padding:9px 8px;border-bottom:1px solid var(--line2);word-break:break-all}
+  tbody td:first-child{font-weight:600;color:#1d3553}
+  tbody tr:hover td{background:#f6faff}
 
-  .bar{height:10px;background:#e8eef5;border-radius:6px;overflow:hidden;margin:10px 0 6px}
-  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--grn),var(--accent));border-radius:6px;transition:width .6s}
-  .entry{display:flex;align-items:center;gap:10px;padding:7px 2px;border-bottom:1px solid var(--line2);font-size:13.5px}
+  .bar{height:12px;background:#e6edf5;border-radius:7px;overflow:hidden;margin:11px 0 7px;box-shadow:inset 0 1px 3px rgba(13,38,76,.14)}
+  .bar>i{display:block;height:100%;width:0;border-radius:7px;transition:width .7s cubic-bezier(.22,.8,.32,1);
+    background:linear-gradient(180deg,rgba(255,255,255,.35),rgba(255,255,255,0) 45%),linear-gradient(90deg,var(--grn),var(--accent))}
+  .entry{display:flex;align-items:center;gap:10px;padding:8px 6px;border-bottom:1px solid var(--line2);border-radius:9px;font-size:13.5px;transition:background .13s}
   .entry:last-child{border-bottom:0}
+  .entry:hover{background:#f6faff}
   .entry .entry-nm{font-weight:500;word-break:break-all}
-  .entry .entry-size{margin-left:auto;color:var(--mut);font-size:12px;white-space:nowrap}
+  .entry .entry-size{margin-left:auto;color:var(--mut);font-size:12px;white-space:nowrap;font-variant-numeric:tabular-nums}
 
-  .err{display:none;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;border-radius:12px;padding:12px 16px;margin-bottom:16px;font-size:13px}
-  footer{color:var(--mut);font-size:12px;line-height:1.6;padding:4px 2px 22px}
+  .err{display:none;background:#fef2f2;border:1px solid #fecaca;border-left:4px solid var(--red);color:#b91c1c;border-radius:12px;padding:13px 17px;margin-bottom:16px;font-size:13px;box-shadow:var(--shadow)}
+  footer{color:var(--mut);font-size:12px;line-height:1.65;padding:6px 2px 24px}
+  @media (prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
+    html{scroll-behavior:auto}
+  }
   @media (max-width:920px){
     .layout{flex-direction:column}
     .sidebar{width:100%;flex:none;height:auto;position:static;padding:14px 12px 10px}
     .nav{flex-direction:row;overflow-x:auto;padding-bottom:4px}
     .nav-a{white-space:nowrap;border-left:0;border-bottom:3px solid transparent}
+    .nav-a:hover{transform:none}
     .nav-a.active{border-bottom-color:var(--accent)}
     .side-foot{display:none}
     main{padding:20px 14px 6px}
@@ -151,6 +184,7 @@
         <span class="chip">Версия: <b id="chip-version">…</b></span>
         <span class="chip">Работает: <b id="chip-uptime">…</b></span>
         <span class="chip">Хост: <b id="chip-host">…</b></span>
+        <span class="chip">Обновлено: <b id="last-updated">…</b></span>
         <button id="btn-refresh" type="button">Обновить</button>
       </div>
     </div>
@@ -164,6 +198,7 @@
             <div class="st-inet"><span class="dot unk pulse" id="dot-inet"></span><span id="st-inet">…</span></div>
             <div class="small" id="st-wanip" style="margin-top:10px">WAN IP: …</div>
             <div class="small" id="st-uplink">Аплинк: …</div>
+            <div style="margin-top:12px"><span class="mode-badge" id="mode-badge">…</span></div>
           </div>
           <div>
             <div class="speeds">
@@ -407,6 +442,13 @@
 
     $('chip-host').textContent = s.hostname || host;
     $('chip-uptime').textContent = fmtUptime(s.uptime_seconds);
+    var lu = $('last-updated');
+    if(lu) lu.textContent = new Date().toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+    var mb = $('mode-badge');
+    if(mb){
+      var modeNames = {'debian':'Debian + KDE', 'routed':'Routed NAT', 'bridged':'Bridged', 'wired':'Wired WAN'};
+      mb.textContent = modeNames[s.mode] || s.mode || '—';
+    }
     var ver = (s.build && s.build.tag && s.build.tag !== 'none') ? s.build.tag
             : ('OpenWrt ' + ((s.build && s.build.openwrt) || '—'));
     $('chip-version').textContent = ver;
@@ -508,6 +550,9 @@
   }
 
   function loadStatus(){
+    var btn = $('btn-refresh');
+    if(btn) btn.classList.add('busy');
+    function clearBusy(){ var b = $('btn-refresh'); if(b) b.classList.remove('busy'); }
     fetch('/cgi-bin/pc-router-status.cgi?--json', {cache:'no-store'})
       .then(function(r){
         if(!r.ok) throw new Error('HTTP ' + r.status);
@@ -521,7 +566,8 @@
         var box = $('err-box');
         box.textContent = 'Не удалось загрузить статус роутера: ' + e.message + '. Панель должна открываться с самого PC-router (http://' + host + '/pc-router.html).';
         box.style.display = 'block';
-      });
+      })
+      .then(clearBusy, clearBusy);
   }
   $('btn-refresh').addEventListener('click', loadStatus);
   loadStatus();

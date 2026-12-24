@@ -698,6 +698,7 @@ class TestDebianDesktopProfile(unittest.TestCase):
                        "nmcli connection delete pc-router-uplink || true",
                        "WIFI_COUNTRY", "phy80211", '"tailscale0"', "sta_ch",
                        "UNMANAGED_LIST", "redact_secrets", "AP_PASSWORD длиной",
+                       'ENABLE_TAILSCALE="${ENABLE_TAILSCALE:-1}"', "по умолчанию включён",
                        "systemd_escape", "cf_arch", "restart pc-router-panel.service",
                        "passwd -S"):
             self.assertIn(needle, text)
@@ -803,7 +804,7 @@ class TestTailscaleConsistency(unittest.TestCase):
         build = (ROOT / "scripts/build-openwrt-image.sh").read_text()
         self.assertIn("ENABLE_TAILSCALE", build)
         self.assertIn("tailscale", build)
-        self.assertIn("ENABLE_TAILSCALE=0", (ROOT / "config.example.env").read_text())
+        self.assertIn("ENABLE_TAILSCALE=1", (ROOT / "config.example.env").read_text())
         self.assertIn("TAILSCALE_AUTHKEY=", (ROOT / "config.secrets.example.env").read_text())
 
     def test_installer_branch_and_docs(self):
@@ -927,6 +928,30 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         self.assertTrue(entries[0]["dir"])
         self.assertEqual(entries[1]["size_bytes"], 5)
 
+    def test_panel_tailscale_running_state(self):
+        mod = self._load_panel()
+        orig = mod.run_cmd
+        try:
+            mod.run_cmd = lambda args, timeout=5: '{"BackendState":"Running"}' if args and args[0] == "tailscale" else ""
+            self.assertTrue(mod.tailscale_running())
+            mod.run_cmd = lambda args, timeout=5: '{"BackendState":"NeedsLogin"}' if args and args[0] == "tailscale" else ""
+            self.assertFalse(mod.tailscale_running())
+            mod.run_cmd = lambda args, timeout=5: ""
+            self.assertFalse(mod.tailscale_running())
+        finally:
+            mod.run_cmd = orig
+
+    def test_desktop_tailscale_default_on_and_opt_out(self):
+        r = run(["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("tailscale up", r.stdout)
+        self.assertIn("tailscaled", r.stdout)
+        r0 = run(["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"],
+                 env={"ENABLE_TAILSCALE": "0"})
+        self.assertEqual(r0.returncode, 0, r0.stdout + r0.stderr)
+        self.assertNotIn("tailscale up", r0.stdout)
+        self.assertIn("выключен (ENABLE_TAILSCALE=0)", r0.stdout)
+
     def test_panel_lan_ip_env_preferred(self):
         mod = self._load_panel()
         old = os.environ.get("LAN_IP")
@@ -982,7 +1007,8 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
                   "tile-traffic-quick","tile-wifi-settings","vpn-block",
                   "st-ap-status","storage-entries","side-version",
                   "sec-overview","sec-internet","sec-wifi","sec-devices",
-                  "sec-services","sec-storage","sec-access","sec-system"):
+                  "sec-services","sec-storage","sec-access","sec-system",
+                  "mode-badge","last-updated"):
             self.assertIn(f'id="{i}"', html, i)
 
 
