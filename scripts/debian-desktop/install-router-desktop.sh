@@ -285,9 +285,14 @@ EOF
 run systemctl unmask hostapd dnsmasq
 run systemctl enable hostapd dnsmasq
 
+# STA-интерфейс НИКОГДА не должен попадать в unmanaged: иначе в KDE пропадёт WiFi.
+UNMANAGED_LIST="interface-name:$AP_IFACE"
+if [ "$LAN_IF" != "$STA_IFACE" ] && [ "$LAN_IF" != "$AP_IFACE" ]; then
+    UNMANAGED_LIST="$UNMANAGED_LIST;interface-name:$LAN_IF"
+fi
 write_file /etc/NetworkManager/conf.d/pc-router.conf <<EOF
 [keyfile]
-unmanaged-devices=interface-name:$AP_IFACE;interface-name:$LAN_IF
+unmanaged-devices=$UNMANAGED_LIST
 EOF
 if [ -n "$UPLINK_SSID" ]; then
     if [ -n "$UPLINK_PASSWORD" ]; then

@@ -128,7 +128,13 @@ def wifi_info():
     dump = run_cmd(["iw", "dev", AP_IFACE, "station", "dump"])
     if dump:
         clients = len(re.findall(r"^Station\s+[0-9a-fA-F:]+", dump, re.M))
-    return {"ap_ssid": ap_ssid(), "uplink_ssid": uplink_ssid, "signal_dbm": signal, "clients": clients}
+    ap_up = False
+    try:
+        ap_up = Path(f"/sys/class/net/{AP_IFACE}/operstate").read_text().strip() == "up"
+    except Exception:
+        ap_up = Path(f"/sys/class/net/{AP_IFACE}").exists()
+    return {"ap_ssid": ap_ssid(), "uplink_ssid": uplink_ssid, "signal_dbm": signal,
+            "clients": clients, "ap_iface": AP_IFACE, "ap_up": bool(ap_up), "sta_iface": STA_IFACE}
 
 
 def dhcp_clients():
@@ -223,6 +229,34 @@ def storage_info():
     return mounted, usage
 
 
+def storage_entries(limit=24):
+    """Верхний уровень хранилища для карточки «Хранилище» на панели."""
+    out = []
+    try:
+        names = os.listdir(STORAGE)
+    except Exception:
+        return out
+
+    def _isdir(n):
+        try:
+            return (Path(STORAGE) / n).is_dir()
+        except Exception:
+            return False
+
+    visible = [n for n in names if not n.startswith(".")]
+    visible.sort(key=lambda n: (0 if _isdir(n) else 1, n.lower()))
+    for n in visible[:limit]:
+        pth = Path(STORAGE) / n
+        try:
+            if pth.is_dir():
+                out.append({"name": n, "dir": True, "size_bytes": 0})
+            else:
+                out.append({"name": n, "dir": False, "size_bytes": int(pth.stat().st_size)})
+        except Exception:
+            continue
+    return out
+
+
 def build_status():
     lan_ip = first_ipv4()
     uptime = 0
@@ -244,6 +278,7 @@ def build_status():
         "storage_mounted": mounted,
         "uptime_seconds": uptime,
         "storage_usage": usage,
+        "storage_entries": storage_entries(),
         "urls": {"home_assistant": f"http://{lan_ip}:8123", "filebrowser": f"http://{lan_ip}:8082"},
         "wan": wan,
         "wifi": wifi_info(),

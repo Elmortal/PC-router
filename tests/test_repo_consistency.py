@@ -666,7 +666,8 @@ class TestDebianDesktopProfile(unittest.TestCase):
                        "unmask hostapd", "DESKTOP_PASSWORD", "chpasswd",
                        "/sys/class/net/enp", "'wlo*'",
                        "nmcli connection delete pc-router-uplink || true",
-                       "WIFI_COUNTRY", "phy80211", '"tailscale0"', "sta_ch"):
+                       "WIFI_COUNTRY", "phy80211", '"tailscale0"', "sta_ch",
+                       "UNMANAGED_LIST"):
             self.assertIn(needle, text)
         self.assertIn("DESKTOP.md", (ROOT / "README.md").read_text())
 
@@ -867,6 +868,46 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         self.assertIn('class="luci-link"', html)
         self.assertIn('id="sys-update-note"', html)
         self.assertIn('id="footer-luci"', html)
+    def test_wifi_ap_status_fields(self):
+        mod = self._load_panel()
+        w = mod.wifi_info()
+        self.assertIn("ap_iface", w)
+        self.assertIn("ap_up", w)
+        self.assertIsInstance(w["ap_up"], bool)
+        self.assertIn("sta_iface", w)
+
+    def test_storage_entries_shape(self):
+        import tempfile as _tf
+        mod = self._load_panel()
+        with _tf.TemporaryDirectory() as td:
+            Path(td, "afile.txt").write_text("hello")
+            Path(td, "zdir").mkdir()
+            Path(td, ".hidden").write_text("x")
+            old = mod.STORAGE
+            mod.STORAGE = td
+            try:
+                entries = mod.storage_entries()
+            finally:
+                mod.STORAGE = old
+        names = [e["name"] for e in entries]
+        self.assertEqual(names, ["zdir", "afile.txt"])  # папки первыми, скрытые пропущены
+        self.assertTrue(entries[0]["dir"])
+        self.assertEqual(entries[1]["size_bytes"], 5)
+
+    def test_dashboard_ids_preserved_and_sections(self):
+        html = (ROOT / "openwrt/files/www/pc-router.html").read_text()
+        for i in ("btn-refresh","chip-host","chip-uptime","chip-version","clients-body",
+                  "clients-empty","ddns-block","dot-inet","err-box","footer-luci",
+                  "link-files","link-ha","link-torrent","smb-path","spark","st-clients",
+                  "st-clients-hint","st-down","st-guest","st-inet","st-ssid","st-storage",
+                  "st-up","st-uplink","st-wanip","storage-bar-fill","storage-text",
+                  "svc-list","sys-info","sys-update-note","tile-torrent",
+                  "tile-traffic-quick","tile-wifi-settings","vpn-block",
+                  "st-ap-status","storage-entries","side-version",
+                  "sec-overview","sec-internet","sec-wifi","sec-devices",
+                  "sec-services","sec-storage","sec-access","sec-system"):
+            self.assertIn(f'id="{i}"', html, i)
+
 
 
 
