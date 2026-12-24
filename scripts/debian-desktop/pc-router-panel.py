@@ -263,6 +263,22 @@ def storage_entries(limit=24):
     return out
 
 
+def tailscale_running():
+    """True только при реально поднятом туннеле (BackendState=Running).
+
+    Просто установленный/запущенный tailscaled без входа в аккаунт (NeedsLogin)
+    плиткой не показываем — домашний доступ через него ещё недоступен; для
+    этого нужен `tailscale up` (установщик печатает ссылку при установке).
+    """
+    out = run_cmd(["tailscale", "status", "--json"], timeout=3)
+    if not out:
+        return False
+    try:
+        return json.loads(out).get("BackendState") == "Running"
+    except Exception:
+        return False
+
+
 def build_status():
     # LAN_IP из окружения (пишет установщик) точнее hostname -I, где первым
     # может оказаться tailscale 100.x или docker-bridge адрес.
@@ -304,7 +320,7 @@ def build_status():
             "relay": relay_info(),
             "cloudflare_tunnel": Path(os.environ.get("PCR_CF_TOKEN_FILE", "/etc/cloudflared/token")).is_file()
             or Path(os.environ.get("PCR_CF_CONFIG_FILE", "/etc/cloudflared/config.yml")).is_file(),
-            "tailscale": Path("/etc/tailscale/tailscaled.state").exists() or Path("/var/run/tailscale/tailscaled.sock").exists(),
+            "tailscale": tailscale_running(),
         },
         "build": {"openwrt": "debian", "git_commit": "", "date": "", "tag": "debian-desktop"},
     }

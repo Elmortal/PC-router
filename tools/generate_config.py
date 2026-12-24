@@ -113,7 +113,7 @@ DEFAULTS = {
     # (необязателен: без него `tailscale up` печатает URL для входа из лога).
     # ADVERTISE_ROUTES: пусто = LAN-подсеть автоматически (режим routed),
     # "none" = маршруты не анонсировать, иначе явный список CIDR через запятую.
-    "ENABLE_TAILSCALE": "0",
+    "ENABLE_TAILSCALE": "1",
     "TAILSCALE_HOSTNAME": "pc-router",
     "TAILSCALE_ADVERTISE_ROUTES": "",
     # --- секреты ---
@@ -403,7 +403,7 @@ def validate(cfg: dict, *, require_upyplink_secret: bool = True) -> list:
             errors.append("CLOUDFLARE_TUNNEL_TOKEN пуст или слишком короткий и нет CLOUDFLARE_CREDENTIALS_JSON: либо вставьте токен туннеля из Cloudflare Zero Trust (Networks -> Tunnels -> Install connector), либо credentials JSON локального туннеля (cloudflared tunnel create на вашем ПК, без Zero Trust) в config.secrets.env")
 
     # Tailscale (бесплатный Personal-план; authkey необязателен — есть интерактивный вход по URL из лога)
-    if truthy(cfg.get("ENABLE_TAILSCALE", "0")):
+    if truthy(cfg.get("ENABLE_TAILSCALE", "1")):
         _hn = str(cfg.get("TAILSCALE_HOSTNAME", "")).strip()
         if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", _hn or ""):
             errors.append(f"TAILSCALE_HOSTNAME должен быть DNS-меткой (буквы/цифры/дефис), получено {_hn!r}")
@@ -644,7 +644,7 @@ def gen_network(cfg: dict) -> str:
             f"\toption ipaddr '{cfg.get('GUEST_IP', '192.168.6.1')}'\n"
             f"\toption netmask '{cfg.get('GUEST_NETMASK', '255.255.255.0')}'\n"
         )
-    if truthy(cfg.get("ENABLE_TAILSCALE", "0")):
+    if truthy(cfg.get("ENABLE_TAILSCALE", "1")):
         # Tailscale: tailscaled сам управляет адресами tailscale0; UCI-секция нужна
         # только для привязки к firewall-зоне 'tailscale' (см. gen_firewall).
         ihes.append(
@@ -743,7 +743,7 @@ def gen_firewall(cfg: dict) -> str:
         "\toption output 'ACCEPT'\n"
         "\toption forward 'ACCEPT'\n",
     ]
-    if truthy(cfg.get("ENABLE_TAILSCALE", "0")):
+    if truthy(cfg.get("ENABLE_TAILSCALE", "1")):
         # Зона tailscale: сервисы роутера и маршруты в LAN с tailnet. Без неё пакеты
         # с tailscale0 резались политикой REJECT, хотя tailscaled был жив и "подключён".
         parts.append(
@@ -1135,7 +1135,7 @@ def summary_dict(cfg: dict) -> dict:
             "upnp": truthy(cfg.get("ENABLE_UPNP", "0")),
             "relay_frp": truthy(cfg.get("ENABLE_RELAY", "0")),
             "cloudflare_tunnel": truthy(cfg.get("ENABLE_CLOUDFLARE", "0")),
-            "tailscale": truthy(cfg.get("ENABLE_TAILSCALE", "0")),
+            "tailscale": truthy(cfg.get("ENABLE_TAILSCALE", "1")),
         },
         "remote_access": {
             "vpn": {
@@ -1168,7 +1168,7 @@ def summary_dict(cfg: dict) -> dict:
                 "panel_domain": cfg.get("CLOUDFLARE_PANEL_DOMAIN") or None,
             },
             "tailscale": {
-                "enabled": truthy(cfg.get("ENABLE_TAILSCALE", "0")),
+                "enabled": truthy(cfg.get("ENABLE_TAILSCALE", "1")),
                 "hostname": cfg.get("TAILSCALE_HOSTNAME"),
                 "advertise_routes": tailscale_routes(cfg) or None,
             },
@@ -1241,7 +1241,7 @@ def build_warnings(cfg: dict) -> list:
             "включите Access-политику (только ваш email) — иначе HA будет доступен любому, "
             "кто знает домен (см. docs/REMOTE_ACCESS.md)."
         )
-    if truthy(cfg.get("ENABLE_TAILSCALE", "0")) and not str(cfg.get("TAILSCALE_AUTHKEY", "")).strip():
+    if truthy(cfg.get("ENABLE_TAILSCALE", "1")) and not str(cfg.get("TAILSCALE_AUTHKEY", "")).strip():
         w.append(
             "Tailscale включён без authkey: при первом запуске `tailscale up` напечатает URL входа "
             "в лог (logread | grep tailscale) — откройте его с телефона/ПК и подтвердите устройство. "
@@ -1295,7 +1295,7 @@ def write_outputs(cfg: dict, out_dir: Path) -> dict:
         else:
             # Токен туннеля — файл 0600; маршруты туннеля управляются из Zero Trust dashboard
             files["cloudflare_token"] = w("etc/cloudflared/token", str(cfg.get("CLOUDFLARE_TUNNEL_TOKEN", "")).strip() + "\n", 0o600)
-    if truthy(cfg.get("ENABLE_TAILSCALE", "0")):
+    if truthy(cfg.get("ENABLE_TAILSCALE", "1")):
         _ak = str(cfg.get("TAILSCALE_AUTHKEY", "")).strip()
         if _ak:
             files["tailscale_authkey"] = w("etc/tailscale/authkey", _ak + "\n", 0o600)
