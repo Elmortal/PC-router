@@ -222,11 +222,38 @@ pc-router-vpn add-client laptop --full-tunnel   # весь трафик чере
 pc-router-vpn list-clients
 ```
 
+**KeenDNS-аналог без публичного IP:** свой релей frp на маленьком VPS
+(`ENABLE_RELAY=1`, `FRP_SERVER_ADDR`, `FRP_TOKEN` в секретах) — Home Assistant
+и панель доступны по порту/домену вашего VPS даже за CGNAT провайдера, а с
+Caddy (пример в `docs/frp/`) — по HTTPS и личному домену, как KeenDNS.
+LuCI наружу не проксируется никогда.
+
 Осталось на главном роутере пробросить **UDP 51820** на этот PC-router
 (и зарезервировать его IP) — и Home Assistant, файлы и панель доступны из
 любой точки мира, где есть интернет, только через ваш VPN. Полная
 инструкция, таблица соответствий Keenetic → PC-router и предупреждение про
 CGNAT у провайдера: [docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md).
+
+---
+
+## Профиль с рабочим столом на железе (Debian + KDE)
+
+Если нужна оболочка **прямо на мониторе** этого ПК (KDE, мышь, окна) —
+есть второй профиль: Debian 12 + KDE Plasma, где тот же компьютер работает
+роутером (nftables NAT, hostapd, dnsmasq, NetworkManager для аплинка),
+а панель, WireGuard, HA и хранилище запускаются как сервисы; после загрузки
+KDE сам открывается с киоском панели на весь экран. KDE на OpenWrt-профиль
+поставить нельзя (в его фидах нет десктопных пакетов) — поэтому это отдельный
+установщик:
+
+```bash
+sudo AP_SSID=PC-Router AP_PASSWORD=... UPLINK_SSID=MainRouter UPLINK_PASSWORD=... \
+     ./scripts/debian-desktop/install-router-desktop.sh
+```
+
+Подробно, с честными ограничениями: [docs/DESKTOP.md](docs/DESKTOP.md).
+Основной OpenWrt-профиль (обновления с GitHub, полная замена Windows) от
+этого не меняется.
 
 ---
 

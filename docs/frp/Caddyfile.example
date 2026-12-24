@@ -1,0 +1,27 @@
+# Caddy на вашем VPS поверх frp: HTTPS + базовая авторизация для публичного
+# доступа к Home Assistant и панели PC-router (KeenDNS-аналог с человеческим доменом).
+#
+# Подготовка:
+#   1. DNS: A-записи home.example.com и panel.example.com -> IP вашего VPS.
+#   2. Порты 80/443 на VPS открыты; Caddy сам получит сертификаты Let's Encrypt.
+#   3. Хэш пароля:  caddy hash-password   (интерактивно задаст пароль)
+#      учетная запись ниже — пример формата строки.
+#   4. frp-порты 18123/18080 на VPS НЕ открывайте в интернет: Caddy ходит на них
+#      по localhost, снаружи — только HTTPS (443) и порт frps (7000, только для вашего роутера).
+#
+# Тогда HA снаружи: https://home.example.com (пароль Caddy + пароль HA),
+# панель: https://panel.example.com (пароль Caddy; сама панель только читает статус).
+
+home.example.com {
+	basicauth {
+		router $2a$14$REPLACE_WITH_CADDY_HASH_PASSWORD_OUTPUT
+	}
+	reverse_proxy 127.0.0.1:18123
+}
+
+panel.example.com {
+	basicauth {
+		router $2a$14$REPLACE_WITH_CADDY_HASH_PASSWORD_OUTPUT
+	}
+	reverse_proxy 127.0.0.1:18080
+}

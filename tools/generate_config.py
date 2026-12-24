@@ -90,6 +90,14 @@ DEFAULTS = {
     "ENABLE_TRAFFIC_STATS": "1",
     # UPnP (miniupnpd) на LAN.
     "ENABLE_UPNP": "0",
+    # KeenDNS-аналог: frpc-клиент к собственному релею frp на вашем VPS.
+    # Даёт доступ к HA/панели по порту VPS даже без публичного IP провайдера
+    # (CGNAT не помеха: соединение исходящее). См. docs/REMOTE_ACCESS.md.
+    "ENABLE_RELAY": "0",
+    "FRP_SERVER_ADDR": "",
+    "FRP_SERVER_PORT": "7000",
+    "FRP_REMOTE_HA_PORT": "18123",
+    "FRP_REMOTE_PANEL_PORT": "18080",
     # --- секреты ---
     "UPLINK_PASSWORD": "",
     "AP_PASSWORD": "",
@@ -100,6 +108,7 @@ DEFAULTS = {
     "FILEBROWSER_ADMIN_PASSWORD": "",
     "GUEST_PASSWORD": "",
     "DDNS_TOKEN": "",
+    "FRP_TOKEN": "",
 }
 
 SECRET_KEYS = (
@@ -110,6 +119,7 @@ SECRET_KEYS = (
     "FILEBROWSER_ADMIN_PASSWORD",
     "GUEST_PASSWORD",
     "DDNS_TOKEN",
+    "FRP_TOKEN",
 )
 
 HA_IMAGE = "ghcr.io/home-assistant/home-assistant:stable"
@@ -330,6 +340,25 @@ def validate(cfg: dict, *, require_upyplink_secret: bool = True) -> list:
                 errors.append(f"Гостевая подсеть ({gnet}) пересекается с VPN_SUBNET ({vpn_net})")
         except (ValueError, KeyError) as e:
             errors.append(f"Некорректные GUEST_IP/GUEST_NETMASK: {e}")
+
+    # Релей frp (KeenDNS-аналог на своём VPS)
+    if truthy(cfg.get("ENABLE_RELAY", "0")):
+        addr = str(cfg.get("FRP_SERVER_ADDR", "")).strip()
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", addr or ""):
+            errors.append(f"FRP_SERVER_ADDR должен быть hostname или IP вашего VPS, получено {addr!r}")
+        if not cfg.get("FRP_TOKEN"):
+            errors.append("FRP_TOKEN пуст: задайте секретный токен frp в config.secrets.env (он же — на сервере frps)")
+        relay_ports = {}
+        for pk in ("FRP_SERVER_PORT", "FRP_REMOTE_HA_PORT", "FRP_REMOTE_PANEL_PORT"):
+            try:
+                pv = int(str(cfg.get(pk, "")).strip())
+                if not (1 <= pv <= 65535):
+                    raise ValueError
+                relay_ports[pk] = pv
+            except (TypeError, ValueError):
+                errors.append(f"{pk} должен быть числом 1..65535, получено {cfg.get(pk)!r}")
+        if relay_ports.get("FRP_REMOTE_HA_PORT") == relay_ports.get("FRP_REMOTE_PANEL_PORT") and "FRP_REMOTE_HA_PORT" in relay_ports:
+            errors.append("FRP_REMOTE_HA_PORT и FRP_REMOTE_PANEL_PORT должны различаться")
 
     if cfg.get("ENABLE_ZIGBEE2MQTT") == "1" and not truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
         errors.append("ENABLE_ZIGBEE2MQTT=1 требует ENABLE_HOMEASSISTANT=1")
@@ -814,6 +843,34 @@ def gen_minidlna(cfg: dict) -> str:
         "\toption album_art_names 'Cover.jpg/cover.jpg/AlbumArtSmall.jpg/AlbumArt.jpg'\n"
     )
 
+def gen_frp_toml(cfg: dict) -> str:
+    """Конфиг frpc (KeenDNS-аналог): исходящий туннель к релею frps на вашем VPS.
+    Проксируются только Home Assistant и панель (LuCI наружу не выставляется)."""
+    def q(v):
+        return json.dumps(str(v))
+    return (
+        "# Сгенерировано tools/generate_config.py — frpc к собственному релею (VPS).\n"
+        f"serverAddr = {q(cfg.get('FRP_SERVER_ADDR', ''))}\n"
+        f"serverPort = {int(str(cfg.get('FRP_SERVER_PORT', '7000')).strip() or 7000)}\n"
+        'auth.method = "token"\n'
+        f"auth.token = {q(cfg.get('FRP_TOKEN', ''))}\n"
+        "\n"
+        "[[proxies]]\n"
+        'name = "pcrouter-ha"\n'
+        'type = "tcp"\n'
+        'localIP = "127.0.0.1"\n'
+        "localPort = 8123\n"
+        f"remotePort = {int(str(cfg.get('FRP_REMOTE_HA_PORT', '18123')).strip() or 18123)}\n"
+        "\n"
+        "[[proxies]]\n"
+        'name = "pcrouter-panel"\n'
+        'type = "tcp"\n'
+        'localIP = "127.0.0.1"\n'
+        "localPort = 80\n"
+        f"remotePort = {int(str(cfg.get('FRP_REMOTE_PANEL_PORT', '18080')).strip() or 18080)}\n"
+    )
+
+
 def gen_ddns(cfg: dict) -> str:
     """UCI ddns-scripts: один сервис. DuckDNS — пресет update_url; custom — свой URL.
     [IP]/[DOMAIN]/[PASSWORD] подставляет сам ddns-scripts при обновлении."""
@@ -942,6 +999,7 @@ def summary_dict(cfg: dict) -> dict:
             "torrent": truthy(cfg.get("ENABLE_TORRENT", "0")),
             "traffic_stats": truthy(cfg.get("ENABLE_TRAFFIC_STATS", "0")),
             "upnp": truthy(cfg.get("ENABLE_UPNP", "0")),
+            "relay_frp": truthy(cfg.get("ENABLE_RELAY", "0")),
         },
         "remote_access": {
             "vpn": {
@@ -959,6 +1017,13 @@ def summary_dict(cfg: dict) -> dict:
                 "enabled": truthy(cfg.get("ENABLE_GUEST_WIFI", "0")),
                 "ssid": cfg.get("GUEST_SSID") if truthy(cfg.get("ENABLE_GUEST_WIFI", "0")) else None,
                 "ip": cfg.get("GUEST_IP") if truthy(cfg.get("ENABLE_GUEST_WIFI", "0")) else None,
+            },
+            "relay": {
+                "enabled": truthy(cfg.get("ENABLE_RELAY", "0")),
+                "server": cfg.get("FRP_SERVER_ADDR") or None,
+                "server_port": cfg.get("FRP_SERVER_PORT"),
+                "ha_remote_port": cfg.get("FRP_REMOTE_HA_PORT"),
+                "panel_remote_port": cfg.get("FRP_REMOTE_PANEL_PORT"),
             },
         },
         "warnings": build_warnings(cfg),
@@ -1016,6 +1081,12 @@ def build_warnings(cfg: dict) -> list:
             "Transmission (веб на :9091) доступен только из LAN/VPN: WAN-зона firewall его не открывает. "
             "Не пробрасывайте 9091 на главном роутере в интернет."
         )
+    if truthy(cfg.get("ENABLE_RELAY", "0")):
+        w.append(
+            "Релей frp включён: наружу через VPS торчат только Home Assistant и панель (LuCI не проксируется). "
+            "На VPS закройте файрволом всё, кроме портов frps и проброшенных; для публичного доступа к HA "
+            "перед frp поставьте HTTPS-прокси с авторизацией (пример — docs/frp/Caddyfile.example)."
+        )
     if not cfg.get("SAMBA_PASSWORD") and truthy(cfg.get("ENABLE_SAMBA", "0")):
         w.append("SAMBA_PASSWORD пуст: шаринг Samba работает гостевым на запись в домашней LAN. Задайте пароль для ограничения доступа.")
     return w
@@ -1048,6 +1119,9 @@ def write_outputs(cfg: dict, out_dir: Path) -> dict:
         files["transmission"] = w("etc/config/transmission", gen_transmission(cfg))
     if truthy(cfg.get("ENABLE_UPNP", "0")):
         files["upnpd"] = w("etc/config/upnpd", gen_upnp(cfg))
+    if truthy(cfg.get("ENABLE_RELAY", "0")):
+        # Токен внутри — файл 0600 (секрет только на этом устройстве/в образе вашей сборки)
+        files["frpc_toml"] = w("etc/frp/frpc.toml", gen_frp_toml(cfg), 0o600)
     if truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
         files["avahi_daemon"] = w(
             "etc/avahi/avahi-daemon.conf",
@@ -1079,6 +1153,7 @@ def write_outputs(cfg: dict, out_dir: Path) -> dict:
                + (f" порт {ra['vpn']['port']} UDP, сервер {ra['vpn']['server_ip']} (клиенты: pc-router-vpn add-client)" if ra['vpn']['enabled'] else ""))
     txt.append(f"  DDNS:             {'ВКЛ ' + str(ra['ddns']['domain']) if ra['ddns']['enabled'] else 'выкл'}")
     txt.append(f"  Гостевая WiFi:    {'ВКЛ ' + str(ra['guest_wifi']['ssid']) if ra['guest_wifi']['enabled'] else 'выкл'}")
+    txt.append(f"  Релей frp:        {'ВКЛ ' + str(ra['relay']['server']) + ':' + str(ra['relay']['ha_remote_port']) + ' (HA), :' + str(ra['relay']['panel_remote_port']) + ' (панель)' if ra['relay']['enabled'] else 'выкл'}")
     txt.append("")
     txt.append("Адреса управления:")
     for name, url in summary["management_urls"].items():

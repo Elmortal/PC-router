@@ -1,6 +1,7 @@
 #!/bin/sh
 # PC-router: WireGuard VPN-сервер — собственный удалённый доступ из любой точки мира
 # (аналог KeenDNS у Keenetic, но без облака производителя: сервер и ключи — ваши).
+# Бэкенд выбирается сам: есть uci — UCI (OpenWrt), нет uci — файл /etc/wireguard/wg0.conf (Debian).
 #
 #   pc-router-vpn init                        # создать ключ сервера (идемпотентно, первый запуск)
 #   pc-router-vpn add-client PHONE            # клиент с доступом только к домашним сетям
@@ -24,6 +25,7 @@ WG_IFACE="wg0"
 VPN_PORT="${VPN_PORT:-51820}"
 VPN_SUBNET_RAW="${VPN_SUBNET:-10.66.0.0/24}"
 WG_CLIENTS_DIR="${PCR_WG_CLIENTS_DIR:-/etc/wireguard/clients}"
+WG_CONF_FILE="${PCR_WG_CONF_FILE:-/etc/wireguard/wg0.conf}"
 SERVER_PUB_FILE="${PCR_WG_SERVER_PUB_FILE:-/etc/pc-router/wg-server.pub}"
 DRY_RUN=0
 FULL_TUNNEL=0
@@ -49,44 +51,29 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$CMD" ] || { echo "Укажите команду: init|status|list-clients|add-client ИМЯ|remove-client ИМЯ" >&2; exit 2; }
 
-# --- IP-математика (awk, 32-битные адреса в double влезают точно) ---
+# --- Бэкенд: UCI (OpenWrt) или файл wg0.conf (Debian-профиль) ---
+if command -v uci >/dev/null 2>&1; then WG_BACKEND=uci; else WG_BACKEND=file; fi
+
+# --- IP-математика (awk; без побитовых операций и 32-битных переполнений) ---
 ip2int() { awk -v ip="$1" 'BEGIN{split(ip,a,"."); printf "%.0f", a[1]*16777216+a[2]*65536+a[3]*256+a[4]}'; }
 int2ip() { awk -v n="$1" 'BEGIN{printf "%d.%d.%d.%d", int(n/16777216)%256, int(n/65536)%256, int(n/256)%256, n%256}'; }
 mask2prefix() {
     awk -v m="$1" 'BEGIN{split(m,a,"."); n=0; for(i=1;i<=4;i++){v=a[i]; while(v){n+=v%2; v=int(v/2)}} print n}'
 }
-subnet_base() { # базовый адрес VPN_SUBNET (10.66.0.0/24 -> 10.66.0.0)
-    printf '%s' "$VPN_SUBNET_RAW" | cut -d/ -f1
-}
+subnet_base() { printf '%s' "$VPN_SUBNET_RAW" | cut -d/ -f1; }
 subnet_prefix() { printf '%s' "$VPN_SUBNET_RAW" | cut -d/ -f2; }
 server_ip() { int2ip $(( $(ip2int "$(subnet_base)") + 1 )); }
 
 lan_cidr_or_empty() {
     [ -n "${LAN_IP:-}" ] && [ -n "${LAN_NETMASK:-}" ] || return 0
-    # Сеть считаем пооктетно обычной арифметикой: без побитовых операций
-    # (нет and() в busybox awk) и без 32-битных переполнений %d.
+    # Сеть считаем пооктетно обычной арифметикой: без and() (нет в busybox awk).
     local pfx base
     pfx="$(mask2prefix "$LAN_NETMASK")"
     base="$(awk -v ip="$LAN_IP" -v m="$LAN_NETMASK" 'BEGIN{split(ip,a,".");split(m,b,".");out="";for(i=1;i<=4;i++){x=a[i];y=b[i];r=0;p=1;for(j=0;j<8;j++){if(x%2==1 && y%2==1) r+=p; x=int(x/2); y=int(y/2); p*=2} out=out (i>1?".":"") r} print out}')"
     printf '%s/%s' "$base" "$pfx"
 }
 
-# --- uci-обёртки ---
-uci_write() {
-    if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] uci $*"; return 0; fi
-    uci "$@"
-}
-uci_add_peer() {
-    if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] uci add network wireguard_wg0" >&2; echo "cfgdryrun"; return 0; fi
-    uci add network wireguard_wg0
-}
-reload_wg() {
-    if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] ifdown wg0; ifup wg0 (пропущено)"; return 0; fi
-    if command -v ifup >/dev/null 2>&1; then
-        ifdown wg0 >/dev/null 2>&1 || true
-        ifup wg0 >/dev/null 2>&1 || true
-    fi
-}
+# --- Общие помощники ---
 have_wg() { command -v wg >/dev/null 2>&1; }
 gen_keypair() { # печатает: priv<tab>pub
     if have_wg; then
@@ -98,49 +85,123 @@ gen_keypair() { # печатает: priv<tab>pub
         printf 'NO-WG-TOOL-PRIVATE\tNO-WG-TOOL-PUBLIC'
     fi
 }
-server_private_key() { uci -q get network.wg0.private_key 2>/dev/null || true; }
 WG_SERVER_PUB_CACHE=""
+
+# --- Бэкенд-примитивы ---
+uci_write() {
+    if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] uci $*"; return 0; fi
+    uci "$@"
+}
+srv_priv_get() {
+    if [ "$WG_BACKEND" = "uci" ]; then
+        uci -q get network.wg0.private_key 2>/dev/null || true
+    else
+        [ -r "$WG_CONF_FILE" ] && awk -F'= *' '/^PrivateKey/{v=$2; gsub(/[ \r]/,"",v); print v; exit}' "$WG_CONF_FILE" || true
+    fi
+}
+srv_priv_set() { # $1=приватный ключ сервера
+    if [ "$WG_BACKEND" = "uci" ]; then
+        uci_write set network.wg0.proto='wireguard'
+        uci_write set network.wg0.listen_port="$VPN_PORT"
+        uci_write set network.wg0.private_key="$1"
+        uci_write delete network.wg0.disabled
+        # addresses задаёт генератор при сборке; добавляем только если их нет
+        if [ -z "$(uci -q get network.wg0.addresses 2>/dev/null || true)" ]; then
+            uci_write add_list network.wg0.addresses="$(server_ip)/$(subnet_prefix)"
+        fi
+        uci_write commit network
+    else
+        if [ "$DRY_RUN" = "1" ]; then
+            echo "[dry-run] записать в $WG_CONF_FILE: [Interface] Address=$(server_ip)/$(subnet_prefix) ListenPort=$VPN_PORT PrivateKey=<сгенерирован>"
+            return 0
+        fi
+        mkdir -p "$(dirname "$WG_CONF_FILE")" 2>/dev/null || true
+        local tmp="$WG_CONF_FILE.tmp.$$"
+        {
+            printf '[Interface]\n'
+            printf 'Address = %s/%s\n' "$(server_ip)" "$(subnet_prefix)"
+            printf 'ListenPort = %s\n' "$VPN_PORT"
+            printf 'PrivateKey = %s\n' "$1"
+            # Сохраняем существующие [Peer]-блоки (клиенты добавляются ниже)
+            if [ -r "$WG_CONF_FILE" ]; then awk '/^\[Peer\]/{p=1} p' "$WG_CONF_FILE"; fi
+        } > "$tmp" && mv "$tmp" "$WG_CONF_FILE" || return 1
+        chmod 600 "$WG_CONF_FILE" 2>/dev/null || true
+    fi
+}
+uci_add_peer() {
+    if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] uci add network wireguard_wg0" >&2; echo "cfgdryrun"; return 0; fi
+    uci add network wireguard_wg0
+}
+find_peer() { # $1=имя клиента -> секция UCI или "file:ИМЯ"; пусто если нет
+    if [ "$WG_BACKEND" = "uci" ]; then
+        uci -q show network 2>/dev/null | grep -E "^network\.[^.]+\.description='${1}'$" | head -n1 | cut -d. -f2
+    else
+        [ -r "$WG_CONF_FILE" ] && grep -qx "# pc-router client: $1" "$WG_CONF_FILE" && printf 'file:%s' "$1"
+    fi
+}
+peer_add_file() { # $1=имя $2=pubkey $3=ip
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "[dry-run] в $WG_CONF_FILE добавить:"
+        printf '# pc-router client: %s\n[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\nPersistentKeepalive = 25\n' "$1" "$2" "$3"
+        return 0
+    fi
+    mkdir -p "$(dirname "$WG_CONF_FILE")" 2>/dev/null || true
+    printf '\n# pc-router client: %s\n[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\nPersistentKeepalive = 25\n' "$1" "$2" "$3" >> "$WG_CONF_FILE"
+    chmod 600 "$WG_CONF_FILE" 2>/dev/null || true
+}
+peer_delete_file() { # $1=имя
+    if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] удалить пира '$1' из $WG_CONF_FILE (пропущено)"; return 0; fi
+    [ -r "$WG_CONF_FILE" ] || return 0
+    local tmp="$WG_CONF_FILE.tmp.$$"
+    awk -v tgt="# pc-router client: $1" '
+        /^# pc-router client: /{ skip = ($0 == tgt) }
+        !skip { print }
+    ' "$WG_CONF_FILE" > "$tmp" && mv "$tmp" "$WG_CONF_FILE"
+    chmod 600 "$WG_CONF_FILE" 2>/dev/null || true
+}
+peers_count() {
+    if [ "$WG_BACKEND" = "uci" ]; then
+        uci -q show network 2>/dev/null | grep -cE '^network\.[^.]+\.public_key=' || true
+    else
+        [ -r "$WG_CONF_FILE" ] && grep -c '^\[Peer\]' "$WG_CONF_FILE" || echo 0
+    fi
+}
+used_ips() {
+    if [ "$WG_BACKEND" = "uci" ]; then
+        # В `uci show network` тип wireguard_wg0 стоит только в заголовке секции
+        local show_out sec
+        show_out="$(uci -q show network 2>/dev/null || true)"
+        for sec in $(printf '%s\n' "$show_out" | awk -F'[.=]' '$3=="wireguard_wg0"{print $2}'); do
+            printf '%s\n' "$show_out" | grep "^network\\.${sec}\\.allowed_ips=" | grep -oE "([0-9]+\.){3}[0-9]+" || true
+        done
+    else
+        [ -r "$WG_CONF_FILE" ] && grep '^AllowedIPs' "$WG_CONF_FILE" | grep -oE "([0-9]+\.){3}[0-9]+" || true
+    fi
+    grep -h "^Address" "$WG_CLIENTS_DIR"/*.conf 2>/dev/null | grep -oE "([0-9]+\.){3}[0-9]+" || true
+}
+reload_wg() {
+    if [ "$DRY_RUN" = "1" ]; then echo "[dry-run] перезагрузка интерфейса wg0 (пропущено)"; return 0; fi
+    if [ "$WG_BACKEND" = "uci" ]; then
+        if command -v ifup >/dev/null 2>&1; then
+            ifdown wg0 >/dev/null 2>&1 || true
+            ifup wg0 >/dev/null 2>&1 || true
+        fi
+    else
+        if have_wg && wg show wg0 >/dev/null 2>&1 && command -v wg-quick >/dev/null 2>&1; then
+            local tmp; tmp="/tmp/.wgstrip.$$"
+            if wg-quick strip wg0 > "$tmp" 2>/dev/null; then wg syncconf wg0 "$tmp" >/dev/null 2>&1 || true; fi
+            rm -f "$tmp" 2>/dev/null || true
+        elif command -v wg-quick >/dev/null 2>&1; then
+            wg-quick up wg0 >/dev/null 2>&1 || true
+        fi
+    fi
+}
 server_public_key() {
     if [ -r "$SERVER_PUB_FILE" ]; then cat "$SERVER_PUB_FILE"; return 0; fi
     [ -n "$WG_SERVER_PUB_CACHE" ] && { printf '%s' "$WG_SERVER_PUB_CACHE"; return 0; }
-    local priv; priv="$(server_private_key)"
+    local priv; priv="$(srv_priv_get)"
     if [ -n "$priv" ] && have_wg; then printf '%s' "$priv" | wg pubkey 2>/dev/null || true; fi
 }
-
-do_init() {
-    local existing; existing="$(server_private_key)"
-    if [ -n "$existing" ]; then
-        echo "Ключ сервера WireGuard уже существует — init не нужен."
-        write_server_pub
-        return 0
-    fi
-    have_wg || { echo "Нет команды wg (пакет wireguard-tools не попал в образ?). Установите: opkg install wireguard-tools kmod-wireguard" >&2; return 1; }
-    local pair priv pub
-    pair="$(gen_keypair)"
-    priv="$(printf '%s' "$pair" | cut -f1)"
-    pub="$(printf '%s' "$pair" | cut -f2)"
-    [ -n "$priv" ] && [ -n "$pub" ] || { echo "Не удалось сгенерировать ключи (wg genkey)" >&2; return 1; }
-    WG_SERVER_PUB_CACHE="$pub"
-    uci_write set network.wg0.proto='wireguard'
-    uci_write set network.wg0.listen_port="$VPN_PORT"
-    uci_write set network.wg0.private_key="$priv"
-    uci_write delete network.wg0.disabled
-    # addresses задаёт генератор при сборке; добавляем только если их нет
-    if [ -z "$(uci -q get network.wg0.addresses 2>/dev/null || true)" ]; then
-        uci_write add_list network.wg0.addresses="$(server_ip)/$(subnet_prefix)"
-    fi
-    uci_write commit network
-    if [ "$DRY_RUN" != "1" ]; then
-        mkdir -p "$(dirname "$SERVER_PUB_FILE")" 2>/dev/null || true
-        printf '%s\n' "$pub" > "$SERVER_PUB_FILE" 2>/dev/null || true
-        chmod 600 "$SERVER_PUB_FILE" 2>/dev/null || true
-    else
-        echo "[dry-run] публичный ключ сервера запишется в $SERVER_PUB_FILE при настоящем init"
-    fi
-    reload_wg
-    echo "WireGuard сервер инициализирован (порт $VPN_PORT/udp, интерфейс $WG_IFACE)."
-}
-
 write_server_pub() {
     local pub; pub="$(server_public_key)"
     [ -n "$pub" ] || return 0
@@ -149,22 +210,36 @@ write_server_pub() {
     chmod 600 "$SERVER_PUB_FILE" 2>/dev/null || true
 }
 
-used_host_numbers() {
-    # Занятые номера хостов внутри VPN_SUBNET: из UCI-пиров и клиентских конфигов.
-    # В `uci show network` тип wireguard_wg0 стоит только в заголовке секции
-    # (network.<sec>=wireguard_wg0), а allowed_ips — отдельной строкой этой секции.
-    local base_int show_out sec
-    base_int="$(ip2int "$(subnet_base)")"
-    show_out="$(uci -q show network 2>/dev/null || true)"
-    for sec in $(printf '%s\n' "$show_out" | awk -F'[.=]' '$3=="wireguard_wg0"{print $2}'); do
-        printf '%s\n' "$show_out" | grep "^network\.${sec}\.allowed_ips=" | grep -oE "([0-9]+\.){3}[0-9]+" || true
-    done
-    grep -h "^Address" "$WG_CLIENTS_DIR"/*.conf 2>/dev/null | grep -oE "([0-9]+\.){3}[0-9]+" || true
+# --- Команды ---
+do_init() {
+    if [ -n "$(srv_priv_get)" ]; then
+        echo "Ключ сервера WireGuard уже существует — init не нужен."
+        write_server_pub
+        return 0
+    fi
+    have_wg || { echo "Нет команды wg (пакет wireguard-tools не попал в образ?). На OpenWrt: opkg install wireguard-tools kmod-wireguard; на Debian: apt install wireguard-tools" >&2; return 1; }
+    local pair priv pub
+    pair="$(gen_keypair)"
+    priv="$(printf '%s' "$pair" | cut -f1)"
+    pub="$(printf '%s' "$pair" | cut -f2)"
+    [ -n "$priv" ] && [ -n "$pub" ] || { echo "Не удалось сгенерировать ключи (wg genkey)" >&2; return 1; }
+    WG_SERVER_PUB_CACHE="$pub"
+    srv_priv_set "$priv" || return 1
+    if [ "$DRY_RUN" != "1" ]; then
+        mkdir -p "$(dirname "$SERVER_PUB_FILE")" 2>/dev/null || true
+        printf '%s\n' "$pub" > "$SERVER_PUB_FILE" 2>/dev/null || true
+        chmod 600 "$SERVER_PUB_FILE" 2>/dev/null || true
+    else
+        echo "[dry-run] публичный ключ сервера запишется в $SERVER_PUB_FILE при настоящем init"
+    fi
+    reload_wg
+    echo "WireGuard сервер инициализирован (порт $VPN_PORT/udp, интерфейс $WG_IFACE, бэкенд: $WG_BACKEND)."
 }
+
 next_client_number() {
     local used n=2 base_int
     base_int="$(ip2int "$(subnet_base)")"
-    used="$(used_host_numbers | while IFS= read -r ip; do [ -n "$ip" ] && printf '%s\n' $(( $(ip2int "$ip") - base_int )); done | sort -un | tr '\n' ' ')"
+    used="$(used_ips | while IFS= read -r ip; do [ -n "$ip" ] && printf '%s\n' $(( $(ip2int "$ip") - base_int )); done | sort -un | tr '\n' ' ')"
     while :; do
         case " $used " in *" $n "*) n=$((n+1)) ;; *) break ;; esac
         [ "$n" -lt 250 ] || break
@@ -188,9 +263,6 @@ resolve_endpoint() {
     fi
     printf 'YOUR_PUBLIC_IP'
 }
-find_peer_section() { # по имени в description -> имя UCI-секции или пусто
-    uci -q show network 2>/dev/null | grep -E "^network\.[^.]+\.description='${1}'$" | head -n1 | cut -d. -f2
-}
 
 do_add_client() {
     local name="$1"
@@ -198,25 +270,39 @@ do_add_client() {
     case "$name" in
         *[!A-Za-z0-9_-]*|'') echo "Имя клиента: только буквы/цифры/_/- : $name" >&2; exit 2 ;;
     esac
-    [ -n "$(server_private_key)" ] || do_init || return 1
+    [ -n "$(srv_priv_get)" ] || do_init || return 1
     local server_pub; server_pub="$(server_public_key)"
     [ -n "$server_pub" ] || { echo "Нет публичного ключа сервера (сначала pc-router-vpn init)" >&2; return 1; }
     have_wg || { echo "Нет wg (wireguard-tools)" >&2; return 1; }
 
-    local num ip pair priv pub
-    num="$(next_client_number)"
-    ip="$(int2ip $(( $(ip2int "$(subnet_base)") + num )))"
+    # IP: переиспользуем из существующего конфига клиента, иначе — следующий свободный
+    local ip="" conf="$WG_CLIENTS_DIR/$name.conf"
+    if [ -r "$conf" ]; then
+        ip="$(grep '^Address' "$conf" 2>/dev/null | grep -oE "([0-9]+\.){3}[0-9]+" | head -n1 || true)"
+    fi
+    if [ -z "$ip" ]; then
+        local num; num="$(next_client_number)"
+        ip="$(int2ip $(( $(ip2int "$(subnet_base)") + num )))"
+    fi
+
+    local pair priv pub
     pair="$(gen_keypair)"
     priv="$(printf '%s' "$pair" | cut -f1)"
     pub="$(printf '%s' "$pair" | cut -f2)"
 
-    local sec; sec="$(find_peer_section "$name")"
-    if [ -z "$sec" ]; then sec="$(uci_add_peer)"; fi
-    uci_write set "network.$sec.description"="$name"
-    uci_write set "network.$sec.public_key"="$pub"
-    uci_write set "network.$sec.allowed_ips"="$ip/32"
-    uci_write set "network.$sec.route_allowed_ips='1'"
-    uci_write commit network
+    local found; found="$(find_peer "$name")"
+    if [ "$WG_BACKEND" = "uci" ]; then
+        local sec="$found"
+        [ -n "$sec" ] || sec="$(uci_add_peer)"
+        uci_write set "network.$sec.description"="$name"
+        uci_write set "network.$sec.public_key"="$pub"
+        uci_write set "network.$sec.allowed_ips"="$ip/32"
+        uci_write set "network.$sec.route_allowed_ips='1'"
+        uci_write commit network
+    else
+        [ -n "$found" ] && peer_delete_file "$name"
+        peer_add_file "$name" "$pub" "$ip"
+    fi
     reload_wg
 
     local allowed endpoint
@@ -233,7 +319,6 @@ do_add_client() {
     fi
 
     mkdir -p "$WG_CLIENTS_DIR" 2>/dev/null || true
-    local conf="$WG_CLIENTS_DIR/$name.conf"
     {
         printf '[Interface]\n'
         printf 'PrivateKey = %s\n' "$priv"
@@ -265,20 +350,30 @@ do_add_client() {
 do_remove_client() {
     local name="$1"
     [ -n "$name" ] || { echo "Укажите имя клиента" >&2; exit 2; }
-    local sec; sec="$(find_peer_section "$name")"
-    if [ -n "$sec" ]; then
-        uci_write delete "network.$sec"
-        uci_write commit network
-        reload_wg
-        echo "Пир '$name' удалён из UCI."
+    local found; found="$(find_peer "$name")"
+    if [ "$WG_BACKEND" = "uci" ]; then
+        if [ -n "$found" ]; then
+            uci_write delete "network.$found"
+            uci_write commit network
+            reload_wg
+            echo "Пир '$name' удалён из UCI."
+        else
+            echo "Пир '$name' в UCI не найден (удаляю только файл конфига, если есть)."
+        fi
     else
-        echo "Пир '$name' в UCI не найден (удаляю только файл конфига, если есть)."
+        if [ -n "$found" ]; then
+            peer_delete_file "$name"
+            reload_wg
+            echo "Пир '$name' удалён из $WG_CONF_FILE."
+        else
+            echo "Пир '$name' в $WG_CONF_FILE не найден (удаляю только файл конфига, если есть)."
+        fi
     fi
     rm -f "$WG_CLIENTS_DIR/$name.conf" 2>/dev/null || true
 }
 
 do_list_clients() {
-    echo "Клиенты WireGuard ($WG_IFACE, порт $VPN_PORT, сеть $VPN_SUBNET_RAW):"
+    echo "Клиенты WireGuard ($WG_IFACE, порт $VPN_PORT, сеть $VPN_SUBNET_RAW, бэкенд: $WG_BACKEND):"
     local found=0 f
     if [ -d "$WG_CLIENTS_DIR" ]; then
         for f in "$WG_CLIENTS_DIR"/*.conf; do
@@ -290,12 +385,12 @@ do_list_clients() {
     [ "$found" = "1" ] || echo "  (конфигов клиентов пока нет — pc-router-vpn add-client ИМЯ)"
 }
 do_status() {
-    echo "WireGuard ($WG_IFACE): порт $VPN_PORT/udp, сеть $VPN_SUBNET_RAW, сервер $(server_ip)"
-    if [ -n "$(server_private_key)" ]; then echo "  ключ сервера: задан"; else echo "  ключ сервера: НЕ задан (выполните pc-router-vpn init)"; fi
-    local peers
-    peers="$(uci -q show network 2>/dev/null | grep -cE '^network\.[^.]+\.public_key=' || true)"
-    echo "  пиров в UCI: ${peers:-0}"
-    if have_wg && [ -n "$(server_private_key)" ]; then
+    echo "WireGuard ($WG_IFACE): порт $VPN_PORT/udp, сеть $VPN_SUBNET_RAW, сервер $(server_ip), бэкенд: $WG_BACKEND"
+    if [ -n "$(srv_priv_get)" ]; then echo "  ключ сервера: задан"; else echo "  ключ сервера: НЕ задан (выполните pc-router-vpn init)"; fi
+    local peers; peers="$(peers_count)"
+    case "$peers" in (*[!0-9]*|'') peers=0 ;; esac
+    echo "  пиров: $peers"
+    if have_wg && [ -n "$(srv_priv_get)" ]; then
         wg show wg0 2>/dev/null | sed 's/^/  /' || true
     fi
     do_list_clients

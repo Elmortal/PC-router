@@ -1,0 +1,262 @@
+#!/usr/bin/env python3
+"""PC-router (Debian-профиль): локальный сервер панели управления.
+
+Отдаёт ту же страницу (openwrt/files/www/pc-router.html) и тот же JSON
+(/cgi-bin/pc-router-status.cgi?--json), что и OpenWrt-профиль, но собирает
+статус командами хоста Debian (ip, iw, docker, wg, dnsmasq leases).
+
+Запуск:  python3 pc-router-panel.py [--host 0.0.0.0] [--port 80]
+         python3 pc-router-panel.py --selftest   # только JSON в stdout
+
+Переменные окружения: STORAGE_MOUNT, AP_SSID, STA_IFACE, AP_IFACE,
+PCR_WG_CONF_FILE, PC_ROUTER_PANEL_HTML.
+"""
+import argparse
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+STORAGE = os.environ.get("STORAGE_MOUNT", "/mnt/storage")
+WG_CONF = os.environ.get("PCR_WG_CONF_FILE", "/etc/wireguard/wg0.conf")
+STA_IFACE = os.environ.get("STA_IFACE", "wlan0")
+AP_IFACE = os.environ.get("AP_IFACE", "wlanap0")
+
+
+def run_cmd(args, timeout=5):
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return r.stdout or ""
+    except Exception:
+        return ""
+
+
+def panel_html_path():
+    cands = [
+        os.environ.get("PC_ROUTER_PANEL_HTML", ""),
+        "/opt/pc-router/pc-router.html",
+        str(Path(__file__).resolve().parents[2] / "openwrt/files/www/pc-router.html"),
+    ]
+    for c in cands:
+        if c and Path(c).is_file():
+            return Path(c)
+    return None
+
+
+def first_ipv4():
+    out = run_cmd(["hostname", "-I"])
+    for tok in out.split():
+        if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", tok) and not tok.startswith("127."):
+            return tok
+    return ""
+
+
+def wan_info():
+    dev = ""
+    m = re.search(r"^default\s+via\s+\S+\s+dev\s+(\S+)", run_cmd(["ip", "route"]), re.M)
+    if m:
+        dev = m.group(1)
+    ip = ""
+    rx = tx = 0
+    if dev:
+        m2 = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)/", run_cmd(["ip", "-4", "addr", "show", dev]))
+        if m2:
+            ip = m2.group(1)
+        for name in ("rx_bytes", "tx_bytes"):
+            try:
+                v = int(Path(f"/sys/class/net/{dev}/statistics/{name}").read_text().strip())
+            except Exception:
+                v = 0
+            if name == "rx_bytes":
+                rx = v
+            else:
+                tx = v
+    return {"device": dev, "ip": ip, "rx_bytes": rx, "tx_bytes": tx}
+
+
+def ap_ssid():
+    v = os.environ.get("AP_SSID", "")
+    if v:
+        return v
+    conf = Path("/etc/hostapd/pc-router.conf")
+    try:
+        for line in conf.read_text(errors="ignore").splitlines():
+            if line.startswith("ssid="):
+                return line[5:].strip()
+    except Exception:
+        pass
+    return ""
+
+
+def wifi_info():
+    signal = ""
+    m = re.search(r"signal:\s*(-?\d+)\s*dBm", run_cmd(["iw", "dev", STA_IFACE, "link"]))
+    if m:
+        signal = m.group(1)
+    clients = 0
+    dump = run_cmd(["iw", "dev", AP_IFACE, "station", "dump"])
+    if dump:
+        clients = len(re.findall(r"^Station\s+[0-9a-fA-F:]+", dump, re.M))
+    return {"ap_ssid": ap_ssid(), "uplink_ssid": "", "signal_dbm": signal, "clients": clients}
+
+
+def dhcp_clients():
+    out = []
+    for cand in ("/var/lib/misc/dnsmasq.leases", "/var/lib/dnsmasq/dnsmasq.leases"):
+        p = Path(cand)
+        if not p.is_file():
+            continue
+        for line in p.read_text(errors="ignore").splitlines():
+            parts = line.split()
+            if len(parts) >= 4 and re.fullmatch(r"\d+\.\d+\.\d+\.\d+", parts[2]):
+                out.append({"mac": parts[1], "ip": parts[2], "hostname": parts[3]})
+        break
+    return out
+
+
+def docker_containers():
+    out = run_cmd(["docker", "ps", "--format", "{{.Names}}"], timeout=8)
+    return [ln.strip() for ln in out.splitlines() if ln.strip()]
+
+
+def vpn_info():
+    conf = Path(WG_CONF)
+    info = {"enabled": False, "initialized": False, "peers": 0, "port": "51820"}
+    try:
+        text = conf.read_text(errors="ignore")
+    except Exception:
+        return info
+    info["enabled"] = True
+    info["initialized"] = "PrivateKey" in text
+    info["peers"] = len(re.findall(r"^\[Peer\]", text, re.M))
+    m = re.search(r"ListenPort\s*=\s*(\d+)", text)
+    if m:
+        info["port"] = m.group(1)
+    return info
+
+
+def storage_info():
+    mounted = False
+    try:
+        for line in Path("/proc/mounts").read_text(errors="ignore").splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[1] == STORAGE:
+                mounted = True
+                break
+    except Exception:
+        pass
+    usage = ""
+    out = run_cmd(["df", "-h", STORAGE])
+    for line in out.splitlines()[1:2]:
+        f = line.split()
+        if len(f) >= 5:
+            usage = f"{f[2]}/{f[1]} used={f[4]}"
+    return mounted, usage
+
+
+def build_status():
+    lan_ip = first_ipv4()
+    uptime = 0
+    try:
+        uptime = int(float(Path("/proc/uptime").read_text().split()[0]))
+    except Exception:
+        pass
+    mounted, usage = storage_info()
+    containers = docker_containers()
+    return {
+        "mode": "debian",
+        "lan_ip": lan_ip,
+        "hostname": socket.gethostname(),
+        "storage": STORAGE,
+        "storage_mounted": mounted,
+        "uptime_seconds": uptime,
+        "storage_usage": usage,
+        "urls": {"home_assistant": f"http://{lan_ip}:8123", "filebrowser": f"http://{lan_ip}:8082"},
+        "wan": wan_info(),
+        "wifi": wifi_info(),
+        "clients": dhcp_clients(),
+        "services": {
+            "docker_containers": containers,
+            "vpn": vpn_info(),
+            "ddns": {"enabled": False, "domain": ""},
+            "guest": {"enabled": False, "ssid": ""},
+            "torrent": "transmission" in containers,
+            "dlna": False,
+            "traffic_stats": False,
+            "upnp": False,
+            "relay": {"enabled": False, "server": "", "ha_remote_port": "", "panel_remote_port": ""},
+        },
+        "build": {"openwrt": "debian", "git_commit": "", "date": "", "tag": "debian-desktop"},
+    }
+
+
+def status_text(s):
+    lines = [
+        "PC-router (Debian-профиль) — статус",
+        f"LAN IP: {s['lan_ip']}  Хост: {s['hostname']}",
+        f"WAN: {s['wan']['device']} {s['wan']['ip']}  rx={s['wan']['rx_bytes']} tx={s['wan']['tx_bytes']}",
+        f"WiFi AP: {s['wifi']['ap_ssid'] or '—'}  клиентов: {s['wifi']['clients']}",
+        f"DHCP-устройств: {len(s['clients'])}",
+        f"Docker: {', '.join(s['services']['docker_containers']) or '—'}",
+        f"VPN: enabled={s['services']['vpn']['enabled']} peers={s['services']['vpn']['peers']}",
+        f"Хранилище {s['storage']}: mounted={s['storage_mounted']} {s['storage_usage']}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):  # тише в журнал
+        sys.stderr.write("[panel] %s - %s\n" % (self.address_string(), fmt % args))
+
+    def _send(self, body, ctype, code=200):
+        data = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        if path == "/cgi-bin/pc-router-status.cgi":
+            s = build_status()
+            if "json" in query:
+                self._send(json.dumps(s, ensure_ascii=False), "application/json; charset=utf-8")
+            else:
+                self._send(status_text(s), "text/plain; charset=utf-8")
+            return
+        if path in ("/", "/pc-router.html"):
+            p = panel_html_path()
+            if p is None:
+                self._send("Панель не найдена (pc-router.html). Установите Debian-профиль: scripts/debian-desktop/install-router-desktop.sh\n", "text/plain; charset=utf-8", 404)
+                return
+            self._send(p.read_bytes(), "text/html; charset=utf-8")
+            return
+        self._send("Not Found\n", "text/plain; charset=utf-8", 404)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="PC-router: панель для Debian-профиля")
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--port", type=int, default=80)
+    ap.add_argument("--selftest", action="store_true", help="вывести JSON-статус и выйти")
+    args = ap.parse_args(argv)
+    if args.selftest:
+        print(json.dumps(build_status(), ensure_ascii=False))
+        return 0
+    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"PC-router panel (Debian) на http://{args.host}:{args.port}/pc-router.html", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
