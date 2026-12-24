@@ -2,7 +2,7 @@
 # PC-router: сборка образа OpenWrt x86/64 под ваш ПК.
 #
 #   ./scripts/build-openwrt-image.sh                 # конфиг из config.env
-#   ./scripts/build-openwrt-image.sh --version 24.10.2
+#   ./scripts/build-openwrt-image.sh --version 24.10.6
 #   ./scripts/build-openwrt-image.sh --wifi-chipset ath10k
 #   ./scripts/build-openwrt-image.sh --dry-run       # ничего не качать/собирать
 #
@@ -22,7 +22,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT_DIR"
 
-OPENWRT_VERSION="${OPENWRT_VERSION:-24.10.2}"
+# 24.10.6+: в prereq ImageBuilder проверка 'install' принимает вывод uutils coreutils
+# (Ubuntu 25.10+/GitHub-раннеры: `install --version` без слова GNU). В 24.10.2-24.10.5
+# сборка на таких хостах падала на "Checking 'install'... failed".
+OPENWRT_VERSION="${OPENWRT_VERSION:-24.10.6}"
 CONFIG_FILE="$ROOT_DIR/config.env"
 SECRETS_FILE="$ROOT_DIR/config.secrets.env"
 OUT_DIR="$ROOT_DIR/out"

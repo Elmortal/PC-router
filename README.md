@@ -117,7 +117,7 @@ AP+STA одновременно — в этом случае поставьте 
 #    быстрый просмотр без сборки: ./install.sh build --dry-run
 
 # 3) Запись образа на диск/флешку ЦЕЛЕВОГО компьютера (выберите устройство по lsblk!):
-sudo ./install.sh write --image out/pc-router-openwrt-24.10.2-x86-64-generic-combined-efi.img.gz --device /dev/sdX
+sudo ./install.sh write --image out/pc-router-openwrt-24.10.6-x86-64-generic-combined-efi.img.gz --device /dev/sdX
 #    - файл ...-combined-efi.img.gz — для UEFI-загрузки (большинство современных ПК)
 #    - файл ...-combined.img.gz     — для BIOS/Legacy
 

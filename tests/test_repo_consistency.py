@@ -442,13 +442,13 @@ class TestUpdateAndEraseSimulation(unittest.TestCase):
             (fixtures / "combined.img.gz").write_bytes(fake)
             (fixtures / "combined-efi.img.gz").write_bytes(fake_efi)
             def sha(b): return hashlib.sha256(b).hexdigest()
-            sums = (f"{sha(fake)}  pc-router-openwrt-24.10.2-x86-64-generic-combined.img.gz\n"
-                    f"{sha(fake_efi)}  pc-router-openwrt-24.10.2-x86-64-generic-combined-efi.img.gz\n")
+            sums = (f"{sha(fake)}  pc-router-openwrt-24.10.6-x86-64-generic-combined.img.gz\n"
+                    f"{sha(fake_efi)}  pc-router-openwrt-24.10.6-x86-64-generic-combined-efi.img.gz\n")
             (fixtures / "sha256sums.txt").write_text(sums, encoding="utf-8")
             release = {"tag_name": "v2026.12.24", "assets": [
-                {"name": "pc-router-openwrt-24.10.2-x86-64-generic-combined.img.gz",
+                {"name": "pc-router-openwrt-24.10.6-x86-64-generic-combined.img.gz",
                  "browser_download_url": "https://example.invalid/combined.img.gz", "size": len(fake)},
-                {"name": "pc-router-openwrt-24.10.2-x86-64-generic-combined-efi.img.gz",
+                {"name": "pc-router-openwrt-24.10.6-x86-64-generic-combined-efi.img.gz",
                  "browser_download_url": "https://example.invalid/combined-efi.img.gz", "size": len(fake_efi)},
                 {"name": "sha256sums.txt",
                  "browser_download_url": "https://example.invalid/sha256sums.txt", "size": len(sums)},
@@ -491,13 +491,13 @@ esac
             (fixtures / "combined.img.gz").write_bytes(fake)
             (fixtures / "combined-efi.img.gz").write_bytes(fake_efi)
             def sha(b): return hashlib.sha256(b).hexdigest()
-            sums = (f"{sha(fake)}  pc-router-openwrt-24.10.2-x86-64-generic-combined.img.gz\n"
-                    f"{sha(fake_efi)}  pc-router-openwrt-24.10.2-x86-64-generic-combined-efi.img.gz\n")
+            sums = (f"{sha(fake)}  pc-router-openwrt-24.10.6-x86-64-generic-combined.img.gz\n"
+                    f"{sha(fake_efi)}  pc-router-openwrt-24.10.6-x86-64-generic-combined-efi.img.gz\n")
             (fixtures / "sha256sums.txt").write_text(sums, encoding="utf-8")
             release = {"tag_name": "v2026.12.24", "assets": [
-                {"name": "pc-router-openwrt-24.10.2-x86-64-generic-combined.img.gz",
+                {"name": "pc-router-openwrt-24.10.6-x86-64-generic-combined.img.gz",
                  "browser_download_url": "https://example.invalid/combined.img.gz", "size": len(fake)},
-                {"name": "pc-router-openwrt-24.10.2-x86-64-generic-combined-efi.img.gz",
+                {"name": "pc-router-openwrt-24.10.6-x86-64-generic-combined-efi.img.gz",
                  "browser_download_url": "https://example.invalid/combined-efi.img.gz", "size": len(fake_efi)},
                 {"name": "sha256sums.txt",
                  "browser_download_url": "https://example.invalid/sha256sums.txt", "size": len(sums)},
