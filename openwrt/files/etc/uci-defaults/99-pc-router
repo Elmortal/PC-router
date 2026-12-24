@@ -188,6 +188,7 @@ pcr_is_enabled DISABLE_WIFI_POWERSAVE && pcr_apply_performance_tuning || true
 [ -x /etc/init.d/miniupnpd ] && pcr_is_enabled ENABLE_UPNP && /etc/init.d/miniupnpd enable 2>/dev/null || true
 [ -x /etc/init.d/pc-router-frpc ] && pcr_is_enabled ENABLE_RELAY && /etc/init.d/pc-router-frpc enable 2>/dev/null || true
 [ -x /etc/init.d/pc-router-cloudflared ] && pcr_is_enabled ENABLE_CLOUDFLARE && /etc/init.d/pc-router-cloudflared enable 2>/dev/null || true
+[ -x /etc/init.d/pc-router-tailscale ] && pcr_is_enabled ENABLE_TAILSCALE && /etc/init.d/pc-router-tailscale enable 2>/dev/null || true
 # WireGuard: ключ сервера генерируется ТОЛЬКО на этом устройстве при первом запуске
 # (в образ вшивается лишь отключённый интерфейс wg0 без ключа).
 if pcr_is_enabled ENABLE_VPN && [ -x /usr/sbin/pc-router-vpn ]; then

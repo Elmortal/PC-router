@@ -108,6 +108,14 @@ DEFAULTS = {
     # удалённо управляемый из Zero Trust dashboard (режим remote).
     "CLOUDFLARE_HOME_DOMAIN": "",
     "CLOUDFLARE_PANEL_DOMAIN": "",
+    # Tailscale (полностью бесплатный Personal-план, без карты и без VPS):
+    # mesh-VPN, MagicDNS-имя <hostname>.<tailnet>.ts.net. Authkey — в секретах
+    # (необязателен: без него `tailscale up` печатает URL для входа из лога).
+    # ADVERTISE_ROUTES: пусто = LAN-подсеть автоматически (режим routed),
+    # "none" = маршруты не анонсировать, иначе явный список CIDR через запятую.
+    "ENABLE_TAILSCALE": "0",
+    "TAILSCALE_HOSTNAME": "pc-router",
+    "TAILSCALE_ADVERTISE_ROUTES": "",
     # --- секреты ---
     "UPLINK_PASSWORD": "",
     "AP_PASSWORD": "",
@@ -121,6 +129,7 @@ DEFAULTS = {
     "FRP_TOKEN": "",
     "CLOUDFLARE_TUNNEL_TOKEN": "",
     "CLOUDFLARE_CREDENTIALS_JSON": "",
+    "TAILSCALE_AUTHKEY": "",
 }
 
 SECRET_KEYS = (
@@ -134,6 +143,7 @@ SECRET_KEYS = (
     "FRP_TOKEN",
     "CLOUDFLARE_TUNNEL_TOKEN",
     "CLOUDFLARE_CREDENTIALS_JSON",
+    "TAILSCALE_AUTHKEY",
 )
 
 HA_IMAGE = "ghcr.io/home-assistant/home-assistant:stable"
@@ -391,6 +401,21 @@ def validate(cfg: dict, *, require_upyplink_secret: bool = True) -> list:
                     errors.append(f"{_dk} должен быть публичным доменом вида home.example.com (локальный режим туннеля), получено {_dv!r}")
         elif len(_tok) < 20:
             errors.append("CLOUDFLARE_TUNNEL_TOKEN пуст или слишком короткий и нет CLOUDFLARE_CREDENTIALS_JSON: либо вставьте токен туннеля из Cloudflare Zero Trust (Networks -> Tunnels -> Install connector), либо credentials JSON локального туннеля (cloudflared tunnel create на вашем ПК, без Zero Trust) в config.secrets.env")
+
+    # Tailscale (бесплатный Personal-план; authkey необязателен — есть интерактивный вход по URL из лога)
+    if truthy(cfg.get("ENABLE_TAILSCALE", "0")):
+        _hn = str(cfg.get("TAILSCALE_HOSTNAME", "")).strip()
+        if not re.fullmatch(r"[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?", _hn or ""):
+            errors.append(f"TAILSCALE_HOSTNAME должен быть DNS-меткой (буквы/цифры/дефис), получено {_hn!r}")
+        _ak = str(cfg.get("TAILSCALE_AUTHKEY", "")).strip()
+        if _ak and not _ak.startswith("tskey-auth-"):
+            errors.append("TAILSCALE_AUTHKEY не похож на auth-key Tailscale (ожидается префикс tskey-auth-): админка -> Settings -> Keys -> Generate auth key")
+        _ar = str(cfg.get("TAILSCALE_ADVERTISE_ROUTES", "")).strip()
+        if _ar and _ar != "none":
+            for _one in _ar.split(","):
+                _one = _one.strip()
+                if not re.fullmatch(r"(\d{1,3}\.){3}\d{1,3}/\d{1,2}", _one or ""):
+                    errors.append(f"TAILSCALE_ADVERTISE_ROUTES: неверный CIDR {_one!r} (пример: 192.168.5.0/24, или none)")
 
     if cfg.get("ENABLE_ZIGBEE2MQTT") == "1" and not truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
         errors.append("ENABLE_ZIGBEE2MQTT=1 требует ENABLE_HOMEASSISTANT=1")
@@ -903,6 +928,19 @@ def gen_frp_toml(cfg: dict) -> str:
     )
 
 
+def tailscale_routes(cfg: dict) -> str:
+    """Подсети для --advertise-routes: явное значение, 'none' или авто-LAN (routed)."""
+    raw = str(cfg.get("TAILSCALE_ADVERTISE_ROUTES", "")).strip()
+    if raw:
+        return "" if raw == "none" else raw
+    if cfg.get("PC_ROUTER_MODE", "routed") == "routed":
+        try:
+            return _cidr_of(str(cfg.get("LAN_IP", "")).strip(), str(cfg.get("LAN_NETMASK", "")).strip())
+        except Exception:
+            return ""
+    return ""
+
+
 def parse_cloudflare_credentials(raw: str):
     """Разобрать credentials JSON локального туннеля. Возвращает (dict|None, ошибка|None)."""
     try:
@@ -1076,6 +1114,7 @@ def summary_dict(cfg: dict) -> dict:
             "upnp": truthy(cfg.get("ENABLE_UPNP", "0")),
             "relay_frp": truthy(cfg.get("ENABLE_RELAY", "0")),
             "cloudflare_tunnel": truthy(cfg.get("ENABLE_CLOUDFLARE", "0")),
+            "tailscale": truthy(cfg.get("ENABLE_TAILSCALE", "0")),
         },
         "remote_access": {
             "vpn": {
@@ -1106,6 +1145,11 @@ def summary_dict(cfg: dict) -> dict:
                 "mode": cloudflare_mode(cfg) if truthy(cfg.get("ENABLE_CLOUDFLARE", "0")) else None,
                 "home_domain": cfg.get("CLOUDFLARE_HOME_DOMAIN") or None,
                 "panel_domain": cfg.get("CLOUDFLARE_PANEL_DOMAIN") or None,
+            },
+            "tailscale": {
+                "enabled": truthy(cfg.get("ENABLE_TAILSCALE", "0")),
+                "hostname": cfg.get("TAILSCALE_HOSTNAME"),
+                "advertise_routes": tailscale_routes(cfg) or None,
             },
         },
         "warnings": build_warnings(cfg),
@@ -1176,6 +1220,13 @@ def build_warnings(cfg: dict) -> list:
             "включите Access-политику (только ваш email) — иначе HA будет доступен любому, "
             "кто знает домен (см. docs/REMOTE_ACCESS.md)."
         )
+    if truthy(cfg.get("ENABLE_TAILSCALE", "0")) and not str(cfg.get("TAILSCALE_AUTHKEY", "")).strip():
+        w.append(
+            "Tailscale включён без authkey: при первом запуске `tailscale up` напечатает URL входа "
+            "в лог (logread | grep tailscale) — откройте его с телефона/ПК и подтвердите устройство. "
+            "Для полностью автоматического входа задайте TAILSCALE_AUTHKEY в config.secrets.env "
+            "(админка Tailscale -> Settings -> Keys -> Generate auth key)."
+        )
     if not cfg.get("SAMBA_PASSWORD") and truthy(cfg.get("ENABLE_SAMBA", "0")):
         w.append("SAMBA_PASSWORD пуст: шаринг Samba работает гостевым на запись в домашней LAN. Задайте пароль для ограничения доступа.")
     return w
@@ -1223,6 +1274,13 @@ def write_outputs(cfg: dict, out_dir: Path) -> dict:
         else:
             # Токен туннеля — файл 0600; маршруты туннеля управляются из Zero Trust dashboard
             files["cloudflare_token"] = w("etc/cloudflared/token", str(cfg.get("CLOUDFLARE_TUNNEL_TOKEN", "")).strip() + "\n", 0o600)
+    if truthy(cfg.get("ENABLE_TAILSCALE", "0")):
+        _ak = str(cfg.get("TAILSCALE_AUTHKEY", "")).strip()
+        if _ak:
+            files["tailscale_authkey"] = w("etc/tailscale/authkey", _ak + "\n", 0o600)
+        _routes = tailscale_routes(cfg)
+        if _routes:
+            files["tailscale_routes"] = w("etc/tailscale/advertise-routes", _routes + "\n")
     if truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
         files["avahi_daemon"] = w(
             "etc/avahi/avahi-daemon.conf",
@@ -1256,6 +1314,7 @@ def write_outputs(cfg: dict, out_dir: Path) -> dict:
     txt.append(f"  Гостевая WiFi:    {'ВКЛ ' + str(ra['guest_wifi']['ssid']) if ra['guest_wifi']['enabled'] else 'выкл'}")
     txt.append(f"  Релей frp:        {'ВКЛ ' + str(ra['relay']['server']) + ':' + str(ra['relay']['ha_remote_port']) + ' (HA), :' + str(ra['relay']['panel_remote_port']) + ' (панель)' if ra['relay']['enabled'] else 'выкл'}")
     txt.append(f"  Cloudflare Tunnel: {'ВКЛ (маршруты — в Zero Trust dashboard)' if ra['cloudflare_tunnel']['enabled'] else 'выкл'}")
+    txt.append(f"  Tailscale:        {'ВКЛ (' + str(ra['tailscale']['hostname']) + '.<tailnet>.ts.net' + (', маршруты: ' + str(ra['tailscale']['advertise_routes']) if ra['tailscale']['advertise_routes'] else '') + ')' if ra['tailscale']['enabled'] else 'выкл'}")
     txt.append("")
     txt.append("Адреса управления:")
     for name, url in summary["management_urls"].items():

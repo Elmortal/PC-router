@@ -231,7 +231,11 @@ Cloudflare Tunnel (`ENABLE_CLOUDFLARE=1`): cloudflared сам подключае
 к Cloudflare, а снаружи HA и панель доступны по вашему домену на HTTPS — почти
 буквальный KeenDNS. Два режима: токен Zero Trust **или** локальный туннель без
 Zero Trust и без карты (credentials JSON от `cloudflared tunnel create` +
-домены маршрутов в конфиге) — см. docs/REMOTE_ACCESS.md.
+домены маршрутов в конфиге) — см. docs/REMOTE_ACCESS.md. А самый простой
+полностью бесплатный вариант без карты — **Tailscale** (`ENABLE_TAILSCALE=1`):
+Personal-план бесплатен навсегда, устройство получает MagicDNS-имя
+`pc-router.<tailnet>.ts.net`, с приложения Tailscale на телефоне доступны
+HA, панель и (после одобрения) вся LAN.
 
 Осталось на главном роутере пробросить **UDP 51820** на этот PC-router
 (и зарезервировать его IP) — и Home Assistant, файлы и панель доступны из

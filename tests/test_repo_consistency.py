@@ -744,5 +744,38 @@ class TestCloudflareLocalModeConsistency(unittest.TestCase):
         self.assertIn("cloudflared tunnel create", text)
 
 
+
+class TestTailscaleConsistency(unittest.TestCase):
+    def test_init_and_helper_exist(self):
+        init = ROOT / "openwrt/files/etc/init.d/pc-router-tailscale"
+        self.assertTrue(init.is_file(), "нет init.d/pc-router-tailscale")
+        self.assertTrue(os.access(init, os.X_OK), "pc-router-tailscale не исполняемый")
+        text = init.read_text()
+        for needle in ("tailscaled", "pkgs.tailscale.com", "/dev/net/tun",
+                       "userspace-networking", "tailscale-up.sh"):
+            self.assertIn(needle, text)
+        helper = ROOT / "openwrt/files/usr/libexec/pc-router/tailscale-up.sh"
+        self.assertTrue(helper.is_file())
+        htext = helper.read_text()
+        for needle in ("--accept-dns=false", "--authkey", "/etc/tailscale/authkey",
+                       "/etc/tailscale/advertise-routes"):
+            self.assertIn(needle, htext)
+
+    def test_build_and_templates(self):
+        build = (ROOT / "scripts/build-openwrt-image.sh").read_text()
+        self.assertIn("ENABLE_TAILSCALE", build)
+        self.assertIn("tailscale", build)
+        self.assertIn("ENABLE_TAILSCALE=0", (ROOT / "config.example.env").read_text())
+        self.assertIn("TAILSCALE_AUTHKEY=", (ROOT / "config.secrets.example.env").read_text())
+
+    def test_installer_branch_and_docs(self):
+        inst = (ROOT / "scripts/debian-desktop/install-router-desktop.sh").read_text()
+        for needle in ("TAILSCALE_AUTHKEY", "tailscale.com/install.sh", "--advertise-routes"):
+            self.assertIn(needle, inst)
+        doc = (ROOT / "docs/REMOTE_ACCESS.md").read_text()
+        self.assertIn("Tailscale: полностью бесплатно, без карты и без VPS", doc)
+        self.assertIn("ENABLE_TAILSCALE=1", doc)
+
+
 if __name__ == "__main__":
     unittest.main()
