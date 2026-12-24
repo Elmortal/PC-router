@@ -1,0 +1,91 @@
+#!/bin/sh
+# PC-router: состояние системы одной командой.
+#   pc-router-status          — текст
+#   pc-router-status --json   — JSON (нужен jq; входит в образ)
+set -u
+. /usr/libexec/pc-router/common.sh
+pcr_load_env
+
+section() { printf '\n=== %s ===\n' "$1"; }
+
+print_text() {
+    echo "PC-router — статус"
+    echo "Режим сети: ${PC_ROUTER_MODE:-?}   LAN IP: ${LAN_IP:-?}"
+    section "Система"
+    uptime 2>/dev/null || true
+    free -m 2>/dev/null | head -n2 || true
+    section "Сеть (uci)"
+    uci show network 2>/dev/null | grep -E "proto|ipaddr|device|metric" || echo "  (uci недоступен)"
+    section "WiFi"
+    for r in radio0 radio1; do
+        if iwinfo "$r" info >/dev/null 2>&1; then
+            echo "--- $r ---"
+            iwinfo "$r" info 2>/dev/null || true
+        fi
+    done
+    section "Ethernet"
+    for n in /sys/class/net/*; do
+        [ -e "$n" ] || continue
+        n="$(basename "$n")"
+        [ "$n" = "lo" ] && continue
+        printf '  %-8s %s %s\n' "$n" "$(cat "$n/operstate" 2>/dev/null || echo '?')" "$(cat "$n/address" 2>/dev/null || true)"
+    done
+    section "Хранилище"
+    if pcr_storage_mounted; then
+        df -h "$STORAGE_MOUNT" 2>/dev/null || true
+        echo "  Смонтировано: $STORAGE_MOUNT"
+    else
+        echo "  $STORAGE_MOUNT НЕ смонтирован — fallback: $PCR_FALLBACK_STORAGE"
+        df -h "$PCR_FALLBACK_STORAGE" 2>/dev/null || true
+    fi
+    lsblk 2>/dev/null || cat /proc/partitions 2>/dev/null || true
+    section "Docker-сервисы"
+    if command -v docker >/dev/null 2>&1; then
+        docker ps -a --format '  {{.Names}}\t{{.Status}}\t{{.Ports}}' 2>/dev/null || echo "  docker недоступен/не запущен"
+    else
+        echo "  docker не установлен"
+    fi
+    section "Home Assistant (health)"
+    if command -v curl >/dev/null 2>&1; then
+        code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://${LAN_IP:-127.0.0.1}:8123/" 2>/dev/null || echo ---)"
+        echo "  http://$LAN_IP:8123 -> HTTP $code (200/302 = работает, 000 = ещё грузится/не запущен)"
+    fi
+    section "Samba"
+    if pcr_is_enabled ENABLE_SAMBA; then
+        echo "  \\$(hostname -s 2>/dev/null || echo ${LAN_IP:-PC-ROUTER})\storage  (путь: $STORAGE_MOUNT)"
+        smbstatus --shares 2>/dev/null | head -n 15 || true
+    else
+        echo "  выключен в конфигурации"
+    fi
+    section "Последние логи pc-router"
+    logread 2>/dev/null | grep -i "pc-router" | tail -n 15 || true
+    echo
+    echo "Управление: LuCI http://$LAN_IP/ | HA http://$LAN_IP:8123 | файлы http://$LAN_IP:8082 | панель http://$LAN_IP/pc-router.html"
+}
+
+print_json() {
+    command -v jq >/dev/null 2>&1 || { echo "jq не установлен — JSON недоступен" >&2; return 1; }
+    local up st_fb mounts
+    up="$(cat /proc/uptime 2>/dev/null | awk '{printf "%d", $1}')"
+    if pcr_storage_mounted; then st_fb="true"; else st_fb="false"; fi
+    mounts="$(df -h "$STORAGE_MOUNT" 2>/dev/null | awk 'NR==2{print $3"/"$2" used=" $5}')"
+    jq -n \
+        --arg mode "${PC_ROUTER_MODE:-}" \
+        --arg lan_ip "${LAN_IP:-}" \
+        --arg storage "$STORAGE_MOUNT" \
+        --argjson storage_mounted "$st_fb" \
+        --argjson uptime_seconds "${up:-0}" \
+        --arg storage_usage "$mounts" \
+        --arg ha_url "http://${LAN_IP:-}:8123" \
+        --arg fb_url "http://${LAN_IP:-}:8082" \
+        '{mode:$mode, lan_ip:$lan_ip, storage:$storage, storage_mounted:$storage_mounted,
+          uptime_seconds:$uptime_seconds, storage_usage:$storage_usage,
+          urls:{home_assistant:$ha_url, filebrowser:$fb_url}}'
+}
+
+case "${1:-}" in
+    --json) print_json ;;
+    -h|--help) echo "Использование: pc-router-status [--json]" ;;
+    text|"") print_text ;;
+    *) echo "Неизвестный аргумент: $1" >&2; exit 2 ;;
+esac

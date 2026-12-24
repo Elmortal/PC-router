@@ -1,0 +1,75 @@
+#!/bin/sh
+# PC-router: диагностика скорости (аплинк, точка доступа, задержки, NAT-путь).
+#   pc-router-speed                 — обзорная проверка
+#   pc-router-speed --iperf HOST    — iperf3 до HOST (сервер должен быть запущен:
+#                                     на устройстве в LAN: iperf3 -s)
+set -u
+. /usr/libexec/pc-router/common.sh
+pcr_load_env
+
+echo "=== PC-router: скорость и задержки ==="
+echo "Режим: ${PC_ROUTER_MODE:-?}  LAN IP: ${LAN_IP:-?}"
+
+section() { printf '\n--- %s ---\n' "$1"; }
+
+section "WiFi радио и соединения (iwinfo)"
+for r in radio0 radio1; do
+    if iwinfo "$r" info >/dev/null 2>&1; then
+        echo "[$r]"
+        iwinfo "$r" info 2>/dev/null | grep -E "ESSID|Mode|Channel|Signal|Bit Rate|TX Power" || iwinfo "$r" info 2>/dev/null
+    fi
+done
+
+section "Аплинк (STA): rates/signal"
+for r in radio0 radio1; do
+    out="$(iwinfo "$r" assoclist 2>/dev/null || true)"
+    [ -n "$out" ] && { echo "[$r]"; printf '%s\n' "$out" | head -n 5; }
+done
+# iwinfo <iface> station dump по STA-интерфейсу (имя зависит от драйвера: wlan0/phy0-sta0...)
+for iface in wlan0 wlan1 phy0-sta0 phy1-sta0; do
+    if iwinfo "$iface" info >/dev/null 2>&1; then
+        echo "[$iface station]"
+        iwinfo "$iface" info 2>/dev/null | grep -E "ESSID|Signal|Bit Rate|Channel" || true
+    fi
+done
+
+section "Маршрут по умолчанию и шлюз аплинка"
+ip route 2>/dev/null | grep -E "default|192\.168\." || route -n 2>/dev/null || true
+gw="$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')"
+[ -n "$gw" ] && echo "Шлюз по умолчанию: $gw"
+
+section "Пинг шлюза аплинка (20 пакетов): потери/средняя задержка"
+if [ -n "$gw" ]; then
+    ping -c 20 -W 2 "$gw" 2>/dev/null | tail -n 2 || echo "  ping не удался (шлюз не отвечает)"
+fi
+
+section "Пинг главного роутера 192.168.0.1 (если достижим)"
+ping -c 5 -W 2 192.168.0.1 2>/dev/null | tail -n 2 || echo "  192.168.0.1 не отвечает напрямую (в routed это другая подсеть — норма; смотрите пинг шлюза выше)"
+
+section "Ethernet:negotiated speed, offloads, CPU governor"
+for n in /sys/class/net/*; do
+    [ -e "$n/phy80211" ] && continue
+    n="$(basename "$n")"; [ "$n" = "lo" ] && continue
+    printf '  %s: %s Mb/s %s\n' "$n" "$(cat "$n/speed" 2>/dev/null || echo '?')" "$(ethtool "$n" 2>/dev/null | grep -E 'Link detected' | tr -s ' ' || true)"
+    ethtool -k "$n" 2>/dev/null | grep -E "gro:|gso:|tso:" | sed 's/^/    /' || true
+done
+printf '  CPU governor: %s\n' "$(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || echo '? (cpufreq недоступен)')"
+printf '  Flow offloading: %s\n' "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo '?')"
+printf '  Conntrack: %s / %s записей\n' "$(cat /proc/sys/net/netfilter/nf_conntrack_count 2>/dev/null || echo '?')" "$(cat /proc/sys/net/netfilter/nf_conntrack_max 2>/dev/null || echo '?')"
+
+section "CPU/память сейчас"
+uptime 2>/dev/null || true
+free -m 2>/dev/null | head -n 2 || true
+
+if [ "${1:-}" = "--iperf" ] && [ -n "${2:-}" ]; then
+    section "iperf3 -> $2 (10 секунд, 4 потока)"
+    command -v iperf3 >/dev/null 2>&1 || { echo "iperf3 не установлен в образе (поставьте: opkg install iperf3)"; exit 1; }
+    iperf3 -c "$2" -t 10 -P 4
+else
+    section "Полноценный замер пропускной способности"
+    echo "  1) На устройстве LAN запустите: iperf3 -s"
+    echo "  2) Здесь: pc-router-speed --iperf <IP_устройства>"
+    echo "  3) Сравните с прямым кабелем в главный роутер: падение однорадио репитера"
+    echo "     до ~40-55% скорости линка — физика одного канала; вторая карта и"
+    echo "     непересекающиеся каналы (AP 36 + аплинк 149) дают почти полный канал."
+fi

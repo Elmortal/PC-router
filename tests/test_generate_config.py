@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Тесты генератора OpenWrt-конфигов. Запуск: python3 -m unittest discover -s tests -v"""
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("generate_config", ROOT / "tools" / "generate_config.py")
+gen = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gen)
+
+
+def base_cfg(**over):
+    cfg = dict(gen.DEFAULTS)
+    cfg.update({
+        "PC_ROUTER_MODE": "routed",
+        "UPLINK_SSID": "MainRouter",
+        "UPLINK_PASSWORD": "mainpassword123",
+        "AP_SSID": "PC-Router-Home",
+        "AP_PASSWORD": "pcrouterpass123",
+        "ROOT_PASSWORD": "rootpassword123",
+        "ENABLE_SAMBA": "1",
+        "ENABLE_HOMEASSISTANT": "1",
+        "ENABLE_FILEBROWSER": "1",
+    })
+    cfg.update(over)
+    return cfg
+
+
+class TestValidate(unittest.TestCase):
+    def test_valid_routed_passes(self):
+        self.assertEqual(gen.validate(base_cfg()), [])
+
+    def test_short_ap_password_rejected(self):
+        errs = gen.validate(base_cfg(AP_PASSWORD="short"))
+        self.assertTrue(any("AP_PASSWORD" in e for e in errs), errs)
+
+    def test_missing_uplink_in_routed_rejected(self):
+        errs = gen.validate(base_cfg(UPLINK_SSID=""))
+        self.assertTrue(any("UPLINK_SSID" in e for e in errs), errs)
+
+    def test_wired_requires_eth_wan(self):
+        errs = gen.validate(base_cfg(PC_ROUTER_MODE="wired", ETH_WAN=""))
+        self.assertTrue(any("ETH_WAN" in e for e in errs), errs)
+
+    def test_same_eth_lan_wan_rejected(self):
+        errs = gen.validate(base_cfg(PC_ROUTER_MODE="wired", ETH_WAN="eth0"))
+        self.assertTrue(errs)
+
+    def test_bad_lan_ip_rejected(self):
+        errs = gen.validate(base_cfg(LAN_IP="192.168.5.0"))
+        self.assertTrue(errs)
+
+    def test_bad_channel_rejected(self):
+        errs = gen.validate(base_cfg(WIFI_CHANNEL="999"))
+        self.assertTrue(any("WIFI_CHANNEL" in e for e in errs), errs)
+
+    def test_empty_ap_password_rejected(self):
+        errs = gen.validate(base_cfg(AP_PASSWORD=""))
+        self.assertTrue(any("AP_PASSWORD" in e for e in errs), errs)
+
+    def test_overlapping_uplink_subnet_rejected(self):
+        errs = gen.validate(base_cfg(UPLINK_SUBNET="192.168.5.0/24"))
+        self.assertTrue(any("пересекается" in e for e in errs), errs)
+        self.assertEqual(gen.validate(base_cfg(UPLINK_SUBNET="192.168.1.0/24")), [])
+
+    def test_bridged_default_gateway_must_match_lan_subnet(self):
+        # Дефолт: LAN 192.168.5.1 + шлюз 192.168.0.1 — для bridged некогерентно и должно ругаться
+        errs = gen.validate(base_cfg(PC_ROUTER_MODE="bridged"))
+        self.assertTrue(any("LAN_GATEWAY" in e for e in errs), errs)
+        # А в routed тот же дефолт валиден (шлюз там не используется для LAN)
+        self.assertEqual(gen.validate(base_cfg()), [])
+        # Корректный bridged под главный роутер 192.168.0.1:
+        ok = base_cfg(PC_ROUTER_MODE="bridged", LAN_IP="192.168.0.2", LAN_GATEWAY="192.168.0.1")
+        self.assertEqual(gen.validate(ok), [])
+
+    def test_bad_uplink_channel_rejected(self):
+        errs = gen.validate(base_cfg(UPLINK_CHANNEL="abc"))
+        self.assertTrue(any("UPLINK_CHANNEL" in e for e in errs), errs)
+
+
+class TestWireless(unittest.TestCase):
+    def test_routed_ap_and_sta_same_radio(self):
+        w = gen.gen_wireless(base_cfg())
+        self.assertIn("config wifi-iface 'ap'", w)
+        self.assertIn("config wifi-iface 'sta'", w)
+        self.assertIn("option network 'wwan'", w)
+        self.assertIn("option ssid 'MainRouter'", w)
+        self.assertNotIn("option wds", w)
+
+    def test_bridged_uses_wds_and_lan_network(self):
+        w = gen.gen_wireless(base_cfg(PC_ROUTER_MODE="bridged"))
+        self.assertEqual(w.count("option wds '1'"), 2, w)
+        self.assertIn("option mode 'sta'\n\toption network 'lan'", w)
+
+    def test_two_radios(self):
+        w = gen.gen_wireless(base_cfg(WIFI_RADIO_FOR_STA="radio1"))
+        self.assertIn("config wifi-device 'radio1'", w)
+        self.assertIn("option device 'radio1'", w)
+
+    def test_24ghz_defaults(self):
+        band, ht, ch = gen.wifi_band_htmode(base_cfg(WIFI_BAND="2.4"))
+        self.assertEqual((band, ht, ch), ("2g", "HT40", "6"))
+
+    def test_same_radio_uses_uplink_channel(self):
+        w = gen.gen_wireless(base_cfg(UPLINK_CHANNEL="44"))
+        self.assertIn("option channel '44'", w)
+        band, ht, ch = gen.wifi_band_htmode(base_cfg(UPLINK_CHANNEL="44", WIFI_RADIO_FOR_STA="radio1"))
+        self.assertEqual(ch, "36")  # две радио — канал AP независим
+
+    def test_open_uplink_when_no_password(self):
+        w = gen.gen_wireless(base_cfg(UPLINK_PASSWORD=""))
+        self.assertIn("option encryption 'none'", w)
+
+    def test_channel_mismatch_warning(self):
+        warns = gen.build_warnings(base_cfg(UPLINK_CHANNEL="44", WIFI_CHANNEL="36"))
+        self.assertTrue(any("каналы разные" in x for x in warns), warns)
+
+    def test_apostrophe_in_ssid_escaped(self):
+        w = gen.gen_wireless(base_cfg(AP_SSID="Bob's WiFi"))
+        self.assertIn("Bob\\'s WiFi", w)
+
+
+class TestNetworkFirewall(unittest.TestCase):
+    def test_routed_network(self):
+        n = gen.gen_network(base_cfg())
+        self.assertIn("config interface 'lan'", n)
+        self.assertIn("option ipaddr '192.168.5.1'", n)
+        self.assertIn("list ports 'eth0'", n)
+        self.assertIn("config interface 'wwan'", n)
+        # wan6 не должен перехватывать wwan своей proto-строкой
+        wwan_section = n.split("config interface 'wwan'")[1].split("config interface")[0]
+        self.assertIn("option proto 'dhcp'", wwan_section)
+        self.assertNotIn("dhcpv6", wwan_section)
+
+    def test_bridged_network_dhcp_and_alias(self):
+        # alias-вариант — только при пустом LAN_GATEWAY; с дефолтным 192.168.0.1 bridged статичен
+        n = gen.gen_network(base_cfg(PC_ROUTER_MODE="bridged", LAN_GATEWAY=""))
+        self.assertIn("option proto 'dhcp'", n)
+        self.assertIn("config interface 'lan_alias'", n)
+        d = gen.gen_dhcp(base_cfg(PC_ROUTER_MODE="bridged", LAN_GATEWAY=""))
+        self.assertIn("option ignore '1'", d)
+
+    def test_wired_network_has_wan_metric_priority(self):
+        n = gen.gen_network(base_cfg(PC_ROUTER_MODE="wired", ETH_WAN="eth1"))
+        self.assertIn("option device 'eth1'", n)
+        self.assertIn("option metric '10'", n)
+        self.assertIn("option metric '100'", n)  # wwan — резерв
+
+    def test_routed_firewall_nat_and_services_rule(self):
+        f = gen.gen_firewall(base_cfg())
+        self.assertIn("option masq '1'", f)
+        self.assertIn("option src 'lan'", f)
+        self.assertIn("8123", f)  # HA доступен из главной сети
+        self.assertIn("option input 'REJECT'", f)  # defaults
+
+    def test_bridged_static_with_gateway(self):
+        cfg = base_cfg(PC_ROUTER_MODE="bridged", LAN_GATEWAY="192.168.1.1", LAN_IP="192.168.1.2")
+        n = gen.gen_network(cfg)
+        self.assertIn("option proto 'static'", n)
+        self.assertIn("option gateway '192.168.1.1'", n)
+        self.assertNotIn("lan_alias", n)
+        f = gen.gen_firewall(cfg)
+        self.assertNotIn("lan_alias", f)
+
+    def test_services_rule_is_input_not_forwarding(self):
+        f = gen.gen_firewall(base_cfg())
+        seg = f.split("PC-router services from uplink")[1].split("config rule")[0]
+        self.assertIn("option src 'wan'", seg)
+        self.assertNotIn("option dest 'lan'", seg)  # INPUT-правило для локальных сервисов
+        self.assertIn("8123", seg)
+
+    def test_flow_offloading_toggle(self):
+        self.assertIn("option flow_offloading '1'", gen.gen_firewall(base_cfg()))
+        off = gen.gen_firewall(base_cfg(ENABLE_FLOW_OFFLOADING="0"))
+        self.assertNotIn("flow_offloading '1'", off)
+
+    def test_uplink_band_separate_radio(self):
+        # Вторая карта: аплинк 5 ГГц на канале 149, AP на 36 — радиосекции разные
+        w = gen.gen_wireless(base_cfg(WIFI_RADIO_FOR_STA="radio1", UPLINK_BAND="5", UPLINK_CHANNEL="149"))
+        self.assertEqual(w.count("config wifi-device"), 2)
+        self.assertIn("option channel '149'", w)
+        self.assertIn("option channel '36'", w)
+        # Одна карта: секция одна, UPLINK_BAND игнорируется (канал общий с AP)
+        w1 = gen.gen_wireless(base_cfg(UPLINK_BAND="2.4", UPLINK_CHANNEL="6"))
+        self.assertEqual(w1.count("config wifi-device"), 1)
+
+    def test_summary_has_main_router_and_performance(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            gen.write_outputs(base_cfg(), out)
+            sj = json.loads((out / "etc/pc-router/summary.json").read_text())
+            self.assertEqual(sj["performance"]["main_router"]["gateway"], "192.168.0.1")
+            self.assertEqual(sj["performance"]["main_router"]["subnet"], "192.168.0.0/24")
+            self.assertTrue(sj["performance"]["flow_offloading"])
+            self.assertEqual(sj["performance"]["cpu_governor"], "performance")
+            env = (out / "etc/pc-router/pc-router.env").read_text()
+            self.assertIn("ENABLE_FLOW_OFFLOADING='1'", env)
+            self.assertIn("CPU_GOVERNOR='performance'", env)
+
+    def test_minidlna_config(self):
+        cfg = base_cfg(ENABLE_DLNA="1")
+        text = gen.gen_minidlna(cfg)
+        self.assertIn("/mnt/storage", text)
+        self.assertIn("enabled '1'", text)
+
+    def test_bridged_firewall_no_nat(self):
+        f = gen.gen_firewall(base_cfg(PC_ROUTER_MODE="bridged"))
+        self.assertNotIn("option src 'lan'\n\toption dest 'wan'\nconfig rule\n\toption name 'PC-router services", f)
+
+
+class TestOutputs(unittest.TestCase):
+    def test_secrets_not_in_summary(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            gen.write_outputs(base_cfg(), out)
+            summary = (out / "etc/pc-router/summary.txt").read_text()
+            self.assertNotIn("pcrouterpass123", summary)
+            self.assertNotIn("mainpassword123", summary)
+            self.assertNotIn("rootpassword123", summary)
+            sj = json.loads((out / "etc/pc-router/summary.json").read_text())
+            self.assertNotIn("pcrouterpass123", json.dumps(sj))
+            # а в secrets.env пароли есть, и права 0600
+            secrets = (out / "etc/pc-router/secrets.env").read_text()
+            self.assertIn("mainpassword123", secrets)
+            mode = oct(os.stat(out / "etc/pc-router/secrets.env").st_mode)[-3:]
+            self.assertEqual(mode, "600")
+            # wifi-ключи — в wireless (как штатно в OpenWrt/LuCI)
+            self.assertIn("mainpassword123", (out / "etc/config/wireless").read_text())
+
+    def test_env_roundtrip_parse(self):
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "config.env"
+            p.write_text("AP_SSID='Quoted SSID'\n# comment\nEMPTY=\n\nUPLINK_SSID = Main\n")
+            parsed = gen.parse_env_file(p)
+            self.assertEqual(parsed["AP_SSID"], "Quoted SSID")
+            self.assertEqual(parsed["EMPTY"], "")
+            self.assertEqual(parsed["UPLINK_SSID"], "Main")
+
+    def test_pc_router_env_has_no_secrets(self):
+        env = gen.gen_pc_router_env(base_cfg())
+        self.assertNotIn("mainpassword123", env)
+        self.assertNotIn("UPLINK_PASSWORD=", env)
+        self.assertIn("PC_ROUTER_MODE='routed'", env)
+
+    def test_samba_guest_vs_auth(self):
+        guest = gen.gen_samba(base_cfg(SAMBA_PASSWORD=""))
+        self.assertIn("option guest_ok 'yes'", guest)
+        authed = gen.gen_samba(base_cfg(SAMBA_PASSWORD="somepass123"))
+        self.assertIn("option guest_ok 'no'", authed)
+        self.assertIn("valid_users", authed)
+
+    def test_nfs_exports_subnet(self):
+        exp = gen.gen_nfs_exports(base_cfg())
+        self.assertIn("192.168.5.0/24", exp)
+        self.assertIn("/mnt/storage", exp)
+
+    def test_cli_check_and_generate(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfgp = Path(td) / "config.env"
+            secp = Path(td) / "config.secrets.env"
+            cfgp.write_text("PC_ROUTER_MODE=routed\nUPLINK_SSID=MainRouter\nAP_SSID=PC\nENABLE_HOMEASSISTANT=1\n")
+            secp.write_text("UPLINK_PASSWORD=mainpassword123\nAP_PASSWORD=pcrouterpass123\n")
+            self.assertEqual(gen.main(["--config", str(cfgp), "--secrets", str(secp), "--check"]), 0)
+            out = Path(td) / "out"
+            self.assertEqual(gen.main(["--config", str(cfgp), "--secrets", str(secp), "--out", str(out)]), 0)
+            self.assertTrue((out / "etc/config/wireless").exists())
+            # битый конфиг -> код 2
+            cfgp.write_text("PC_ROUTER_MODE=routed\nUPLINK_SSID=\nAP_SSID=PC\n")
+            self.assertEqual(gen.main(["--config", str(cfgp), "--secrets", str(secp), "--check"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

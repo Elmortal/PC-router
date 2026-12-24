@@ -1,0 +1,73 @@
+#!/bin/sh
+# PC-router: управление Home Assistant и бэкапы.
+#   pc-router-ha status|restart|start|stop|logs|check
+#   pc-router-ha backup [файл.tar.gz]
+#   pc-router-ha restore <файл.tar.gz> --yes
+set -u
+. /usr/libexec/pc-router/common.sh
+pcr_load_env
+
+cmd="${1:-status}"
+ha_dir="$(pcr_ha_config_dir)"
+base="$(pcr_storage_base)"
+
+case "$cmd" in
+    status)
+        docker ps -a --filter name=homeassistant --format '{{.Names}} {{.Status}} {{.Ports}}' 2>/dev/null || echo "docker недоступен"
+        echo "Конфиг: $ha_dir"
+        echo "URL: http://${LAN_IP:-192.168.5.1}:8123"
+        ;;
+    restart|start|stop)
+        docker "$cmd" homeassistant 2>/dev/null || docker restart homeassistant 2>/dev/null || \
+            /usr/libexec/pc-router/services.sh apply
+        echo "homeassistant: $cmd выполнено"
+        ;;
+    logs)
+        docker logs -f --tail "${2:-200}" homeassistant
+        ;;
+    check)
+        echo "Проверка конфигурации HA (может занять минуту)..."
+        docker exec homeassistant python3 -m home_assistant --script check_config --config /config
+        ;;
+    backup)
+        out="${2:-$base/backups/homeassistant-$(date +%Y%m%d-%H%M%S).tar.gz}"
+        mkdir -p "$(dirname "$out")" "$base/backups"
+        # В бэкап входят: конфиг HA (в т.ч. secrets.yaml!), БД File Browser
+        # и env-конфиги роутера. Файл создаётся с правами 0600.
+        tmp="/tmp/pc-router-backup.$$"
+        mkdir -p "$tmp/homeassistant" "$tmp/etc-pc-router"
+        cp -a "$ha_dir/." "$tmp/homeassistant/" 2>/dev/null || true
+        [ -f "$base/filebrowser/data/filebrowser.db" ] && cp -a "$base/filebrowser/data/filebrowser.db" "$tmp/filebrowser.db" 2>/dev/null || true
+        cp -a /etc/pc-router/pc-router.env /etc/pc-router/secrets.env "$tmp/etc-pc-router/" 2>/dev/null || true
+        (cd "$tmp" && tar czf "$out" .)
+        chmod 600 "$out" 2>/dev/null || true
+        rm -rf "$tmp"
+        sz="$(ls -lh "$out" 2>/dev/null | awk '{print $5}')"
+        echo "Бэкап: $out ($sz). ВНИМАНИЕ: содержит secrets.yaml и пароли — храните в безопасном месте!"
+        ;;
+    restore)
+        file="${2:-}"
+        [ -n "$file" ] && [ -f "$file" ] || { echo "Укажите файл бэкапа: pc-router-ha restore <файл> --yes" >&2; exit 2; }
+        [ "${3:-}" = "--yes" ] || { echo "Восстановление перезапишет конфигурацию HA. Подтверждение: --yes" >&2; exit 2; }
+        mkdir -p "$ha_dir"
+        docker stop homeassistant >/dev/null 2>&1 || true
+        # Бэкап, созданный pc-router-ha backup, имеет структуру ./homeassistant/...
+        tmp="/tmp/pc-router-restore.$$"
+        mkdir -p "$tmp"
+        tar xzf "$file" -C "$tmp" || { echo "Не удалось распаковать бэкап" >&2; exit 1; }
+        if [ -d "$tmp/homeassistant" ]; then
+            cp -a "$tmp/homeassistant/." "$ha_dir/" || { echo "Ошибка копирования конфигурации" >&2; exit 1; }
+        else
+            echo "В архиве нет папки homeassistant/ — прерываюсь" >&2; exit 1
+        fi
+        rm -rf "$tmp"
+        /usr/libexec/pc-router/services.sh apply || true
+        docker restart homeassistant >/dev/null 2>&1 || true
+        echo "Восстановление выполнено, HA перезапущен: http://${LAN_IP:-192.168.5.1}:8123"
+        ;;
+    -h|--help|help)
+        echo "Использование: pc-router-ha status|restart|start|stop|logs|check|backup [файл]|restore <файл> --yes"
+        ;;
+    *)
+        echo "Неизвестная команда: $cmd" >&2; exit 2 ;;
+esac

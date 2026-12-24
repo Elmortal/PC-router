@@ -1,0 +1,5 @@
+#!/bin/sh
+# Дополнительные правила firewall PC-router (подключается из /etc/config/firewall
+# секцией config include 'pc-router-extra'). Сюда можно добавлять свои
+# iptables-правила; по умолчанию — ничего.
+exit 0

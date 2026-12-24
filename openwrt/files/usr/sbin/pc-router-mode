@@ -1,0 +1,174 @@
+#!/bin/sh
+# PC-router: переключение режима сети routed <-> bridged на работающем устройстве.
+#   pc-router-mode routed     — NAT + своя подсеть (WiFi STA в wwan)
+#   pc-router-mode bridged    — мост в главную сеть (STA+AP по WDS в lan,
+#                               управляющий IP остаётся LAN_IP через lan_alias)
+# После переключения нужна перезагрузка (сеть). Конфиги перед изменением
+# копируются в /etc/pc-router/backup/mode-<дата>/.
+# Режим wired этим скриптом не переключается: он выбирается при сборке образа.
+set -eu
+. /usr/libexec/pc-router/common.sh
+pcr_load_env
+
+TARGET="${1:-}"
+case "$TARGET" in
+    routed|bridged) ;;
+    -h|--help) echo "Использование: pc-router-mode routed|bridged"; exit 0 ;;
+    *) echo "Использование: pc-router-mode routed|bridged" >&2; exit 2 ;;
+esac
+if [ "$PC_ROUTER_MODE" = "wired" ]; then
+    echo "Текущий режим wired: переключение скриптом не поддерживается, пересоберите образ с нужным PC_ROUTER_MODE." >&2
+    exit 2
+fi
+if [ "$PC_ROUTER_MODE" = "$TARGET" ]; then
+    echo "Режим уже $TARGET — ничего не делаю."
+    exit 0
+fi
+
+LAN_IP_EFFECTIVE="$(uci -q get network.lan_alias.ipaddr 2>/dev/null || uci -q get network.lan.ipaddr 2>/dev/null || echo "${LAN_IP:-192.168.5.1}")"
+[ "$PC_ROUTER_MODE" = "bridged" ] && LAN_IP_EFFECTIVE="${LAN_IP:-192.168.5.1}"
+LAN_NETMASK_EFFECTIVE="${LAN_NETMASK:-255.255.255.0}"
+
+find_zone() {
+    # find_zone ИМЯ -> индекс зоны в firewall.@zone[N]
+    local want="$1" i=0 name=""
+    while name="$(uci -q get "firewall.@zone[$i].name" 2>/dev/null)" && [ -n "$name" ]; do
+        [ "$name" = "$want" ] && { echo "$i"; return 0; }
+        i=$((i + 1))
+        [ "$i" -gt 20 ] && break
+    done
+    echo ""
+}
+
+find_rule() {
+    local want="$1" i=0 name=""
+    while name="$(uci -q get "firewall.@rule[$i].name" 2>/dev/null)" && [ -n "$name" ]; do
+        [ "$name" = "$want" ] && { echo "$i"; return 0; }
+        i=$((i + 1))
+        [ "$i" -gt 40 ] && break
+    done
+    echo ""
+}
+
+find_forwarding_lan_wan() {
+    local i=0 src="" dest=""
+    while src="$(uci -q get "firewall.@forwarding[$i].src" 2>/dev/null)" && [ -n "$src" ]; do
+        dest="$(uci -q get "firewall.@forwarding[$i].dest" 2>/dev/null || true)"
+        [ "$src" = "lan" ] && [ "$dest" = "wan" ] && { echo "$i"; return 0; }
+        i=$((i + 1))
+        [ "$i" -gt 20 ] && break
+    done
+    echo ""
+}
+
+# --- Бэкап текущих конфигов -----------------------------------------------------
+TS="$(date +%Y%m%d-%H%M%S 2>/dev/null || echo manual)"
+BK="/etc/pc-router/backup/mode-$TS"
+mkdir -p "$BK"
+for f in network wireless dhcp firewall; do
+    cp "/etc/config/$f" "$BK/$f" 2>/dev/null || true
+done
+echo "Бэкап конфигов: $BK"
+echo "Переключаю: $PC_ROUTER_MODE -> $TARGET"
+
+WAN_ZONE_IDX="$(find_zone wan)"
+
+if [ "$TARGET" = "bridged" ]; then
+    if [ -n "${LAN_GATEWAY:-}" ]; then
+        # Статический управляющий IP в подсети главного роутера (предпочтительно)
+        uci set network.lan.proto='static'
+        uci set network.lan.ipaddr="$LAN_IP_EFFECTIVE"
+        uci set network.lan.netmask="$LAN_NETMASK_EFFECTIVE"
+        uci set network.lan.gateway="$LAN_GATEWAY"
+        uci -q delete network.lan.dns || true
+        uci add_list network.lan.dns="$LAN_GATEWAY"
+        uci -q delete network.lan_alias || true
+    else
+        # Запасной вариант: lan по DHCP главного роутера + статический алиас моста
+        uci set network.lan.proto='dhcp'
+        uci -q delete network.lan.ipaddr || true
+        uci -q delete network.lan.netmask || true
+        uci -q delete network.lan.gateway || true
+        uci set network.lan_alias='interface'
+        uci set network.lan_alias.device='br-lan'
+        uci set network.lan_alias.proto='static'
+        uci set network.lan_alias.ipaddr="$LAN_IP_EFFECTIVE"
+        uci set network.lan_alias.netmask="$LAN_NETMASK_EFFECTIVE"
+    fi
+    uci -q delete network.wwan || true
+
+    uci set wireless.sta.network='lan'
+    uci set wireless.sta.wds='1'
+    uci set wireless.ap.wds='1'
+
+    uci set dhcp.lan.ignore='1'
+
+    FIDX="$(find_forwarding_lan_wan)"
+    [ -n "$FIDX" ] && uci -q delete "firewall.@forwarding[$FIDX]" || true
+    if [ -n "$WAN_ZONE_IDX" ]; then
+        uci -q delete "firewall.@zone[$WAN_ZONE_IDX].network" || true
+        uci set "firewall.@zone[$WAN_ZONE_IDX].masq='0'"
+    fi
+else
+    # bridged -> routed
+    uci -q delete network.lan_alias || true
+    uci set network.lan.proto='static'
+    uci set network.lan.device='br-lan'
+    uci set network.lan.ipaddr="$LAN_IP_EFFECTIVE"
+    uci set network.lan.netmask="$LAN_NETMASK_EFFECTIVE"
+    uci -q delete network.lan.gateway || true
+    uci -q delete network.lan.dns || true
+
+    uci set network.wwan='interface'
+    uci set network.wwan.proto='dhcp'
+    uci set network.wwan.metric='100'
+
+    uci set wireless.sta.network='wwan'
+    uci -q delete wireless.sta.wds || true
+    uci -q delete wireless.ap.wds || true
+
+    uci set dhcp.lan.ignore='0'
+
+    if [ -n "$WAN_ZONE_IDX" ]; then
+        uci add_list "firewall.@zone[$WAN_ZONE_IDX].network"='wwan'
+        uci set "firewall.@zone[$WAN_ZONE_IDX].masq='1'"
+        uci set "firewall.@zone[$WAN_ZONE_IDX].mtu_fix='1'"
+    fi
+    FIDX="$(find_forwarding_lan_wan)"
+    if [ -z "$FIDX" ]; then
+        uci add firewall forwarding >/dev/null
+        uci set firewall.@forwarding[-1].src='lan'
+        uci set firewall.@forwarding[-1].dest='wan'
+    fi
+    # Доступ к сервисам (LuCI/HA/файлы/Samba) из главной сети
+    RIDX="$(find_rule 'PC-router services from uplink')"
+    if [ -z "$RIDX" ]; then
+        uci add firewall rule >/dev/null
+        uci set firewall.@rule[-1].name='PC-router services from uplink'
+        uci set firewall.@rule[-1].src='wan'
+        # Без dest: это INPUT-правило для локальных сервисов роутера (см. генератор)
+        uci set firewall.@rule[-1].proto='tcp'
+        uci set firewall.@rule[-1].dest_port='22 80 443 445 8123 8082 8080'
+        uci set firewall.@rule[-1].target='ACCEPT'
+    fi
+fi
+
+uci commit network
+uci commit wireless
+uci commit dhcp
+uci commit firewall
+
+# Отразить новый режим в pc-router.env (для скриптов и статуса)
+sed -i "s/^PC_ROUTER_MODE=.*/PC_ROUTER_MODE='$TARGET'/" /etc/pc-router/pc-router.env 2>/dev/null || true
+
+echo "Режим переключён на $TARGET. Для применения нужна перезагрузка сети."
+if [ -t 0 ]; then
+    printf 'Перезагрузить сейчас? [y/N]: '
+    read -r ans || ans=""
+    case "$(printf '%s' "$ans" | tr '[:upper:]' '[:lower:]')" in
+        y|yes) echo "Перезагрузка..." ; reboot ;;
+        *) echo "Выполните позже: reboot  (или откат: cp $BK/* /etc/config/ && reboot)" ;;
+    esac
+else
+    echo "Перезагрузите устройство: reboot"
+fi

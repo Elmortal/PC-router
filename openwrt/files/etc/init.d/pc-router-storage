@@ -1,0 +1,42 @@
+#!/bin/sh /etc/rc.common
+# PC-router: служба хранилища. START=40 — после fstab/block-mount (START=25)
+# и до dockerd/homeassistant (START=99): монтирует внешние диски, готовит
+# каталоги и пользователей, (пере)запускает шаринг Samba/NFS/DLNA.
+START=40
+STOP=10
+
+start_service() {
+    . /usr/libexec/pc-router/common.sh
+    pcr_load_env
+    PCR_VERBOSE=1
+
+    # Применить fstab (если диски появились уже после первого запуска)
+    if command -v block >/dev/null 2>&1; then
+        block mount >/dev/null 2>&1 || true
+    fi
+
+    pcr_ensure_dirs
+    pcr_ensure_storage_user
+
+    if pcr_storage_mounted; then
+        pcr_log "Хранилище смонтировано: $STORAGE_MOUNT ($(df -h "$STORAGE_MOUNT" 2>/dev/null | awk 'NR==2{print $2" доступно, свободно "$4}' || echo '?'))"
+    else
+        pcr_log "Хранилище $STORAGE_MOUNT не смонтировано (диск не подключён?) — сервисы работают на внутреннем fallback $PCR_FALLBACK_STORAGE"
+    fi
+
+    # Шаринг включается здесь, чтобы ново-подключённый диск сразу появился в Samba.
+    if pcr_is_enabled ENABLE_SAMBA && [ -x /etc/init.d/samba4 ]; then
+        /etc/init.d/samba4 restart 2>/dev/null || /etc/init.d/samba4 start 2>/dev/null || true
+    fi
+    if pcr_is_enabled ENABLE_NFS && [ -x /etc/init.d/nfsd ]; then
+        /etc/init.d/nfsd restart 2>/dev/null || /etc/init.d/nfsd start 2>/dev/null || true
+    fi
+    if pcr_is_enabled ENABLE_DLNA && [ -x /etc/init.d/minidlna ]; then
+        /etc/init.d/minidlna restart 2>/dev/null || /etc/init.d/minidlna start 2>/dev/null || true
+    fi
+    return 0
+}
+
+stop_service() {
+    return 0
+}

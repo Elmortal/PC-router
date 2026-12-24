@@ -1,0 +1,30 @@
+#!/bin/sh
+# PC-router: обновление.
+#   pc-router-update            — обновить Docker-образы (HA/FileBrowser/...)
+#                                 и пересоздать контейнеры. Конфиги на диске не трогаются.
+#   pc-router-update --check    — только показать версии образов локально
+# Обновление самой OpenWrt делается sysupgrade-образом, собранным
+# scripts/build-openwrt-image.sh (см. README, раздел «Обновление»).
+set -u
+. /usr/libexec/pc-router/common.sh
+pcr_load_env
+
+case "${1:-}" in
+    --check|-c)
+        echo "Локальные образы:"
+        docker images --format '{{.Repository}}:{{.Tag}}  {{.CreatedSince}}  {{.Size}}' 2>/dev/null | grep -E 'home-assistant|filebrowser|mosquitto|zigbee2mqtt' || echo "  (образов пока нет)"
+        echo "OpenWrt: $(cat /etc/openwrt_release 2>/dev/null | sed -n 's/^DISTRIB_DESCRIPTION=//p' | tr -d '"')"
+        ;;
+    -h|--help)
+        echo "Использование: pc-router-update [--check]"
+        ;;
+    "")
+        echo "Обновляю образы Docker-сервисов (HA config в $PCR_FALLBACK_STORAGE/… и на внешнем диске не меняется)..."
+        # Предварительный бэкап конфига HA — обязательная страховка перед обновлением.
+        /usr/sbin/pc-router-ha backup >/dev/null 2>&1 || echo "Предупреждение: автобэкап перед обновлением не удался"
+        /usr/libexec/pc-router/services.sh update
+        echo "Готово. Проверка: pc-router-status ; логи HA: pc-router-ha logs"
+        ;;
+    *)
+        echo "Неизвестный аргумент: $1" >&2; exit 2 ;;
+esac
