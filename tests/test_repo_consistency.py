@@ -721,5 +721,28 @@ class TestCloudflareTunnelConsistency(unittest.TestCase):
         self.assertIn("ENABLE_CLOUDFLARE", text)
 
 
+
+class TestCloudflareLocalModeConsistency(unittest.TestCase):
+    def test_init_supports_local_config(self):
+        text = (ROOT / "openwrt/files/etc/init.d/pc-router-cloudflared").read_text()
+        self.assertIn("/etc/cloudflared/config.yml", text)
+        self.assertIn("tunnel --config", text)
+
+    def test_installer_and_templates_local(self):
+        inst = (ROOT / "scripts/debian-desktop/install-router-desktop.sh").read_text()
+        for needle in ("CLOUDFLARE_CREDENTIALS_JSON", "CLOUDFLARE_HOME_DOMAIN", "config.yml"):
+            self.assertIn(needle, inst)
+        sec = (ROOT / "config.secrets.example.env").read_text()
+        self.assertIn("CLOUDFLARE_CREDENTIALS_JSON=", sec)
+        cfg = (ROOT / "config.example.env").read_text()
+        self.assertIn("CLOUDFLARE_HOME_DOMAIN=", cfg)
+
+    def test_docs_local_section(self):
+        text = (ROOT / "docs/REMOTE_ACCESS.md").read_text()
+        self.assertIn("локально управляемый туннель", text)
+        self.assertIn("Без Zero Trust и без карты", text)
+        self.assertIn("cloudflared tunnel create", text)
+
+
 if __name__ == "__main__":
     unittest.main()

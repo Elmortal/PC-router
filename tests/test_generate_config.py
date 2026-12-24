@@ -449,3 +449,55 @@ class TestCloudflareTunnel(unittest.TestCase):
         cfg = base_cfg(ENABLE_CLOUDFLARE="1", CLOUDFLARE_TUNNEL_TOKEN="short")
         errs = [e for e in gen.validate(cfg) if "CLOUDFLARE" in e]
         self.assertTrue(errs, "короткий токен должен отклоняться")
+
+
+class TestCloudflareLocalTunnel(unittest.TestCase):
+    CRED = ('{"AccountTag":"abc123accounttag",'
+            '"TunnelSecret":"s3cr3tTunnelSecretValue123456",'
+            '"TunnelID":"123e4567-e89b-12d3-a456-426614174000"}')
+
+    def local_cfg(self, **kw):
+        cfg = base_cfg(ENABLE_CLOUDFLARE="1",
+                       CLOUDFLARE_CREDENTIALS_JSON=self.CRED,
+                       CLOUDFLARE_HOME_DOMAIN="home.example.com",
+                       CLOUDFLARE_PANEL_DOMAIN="panel.example.com")
+        cfg.update(kw)
+        return cfg
+
+    def test_local_mode_outputs(self):
+        cfg = self.local_cfg()
+        self.assertEqual(gen.validate(cfg), [])
+        self.assertEqual(gen.cloudflare_mode(cfg), "local")
+        s = gen.summary_dict(cfg)
+        self.assertEqual(s["remote_access"]["cloudflare_tunnel"]["mode"], "local")
+        self.assertEqual(s["remote_access"]["cloudflare_tunnel"]["home_domain"], "home.example.com")
+        self.assertNotIn("s3cr3tTunnelSecret", str(s))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            files = gen.write_outputs(cfg, out)
+            self.assertIn("cloudflare_config", files)
+            self.assertIn("cloudflare_credentials", files)
+            cj = out / "etc/cloudflared/123e4567-e89b-12d3-a456-426614174000.json"
+            self.assertTrue(cj.is_file())
+            self.assertEqual(oct(cj.stat().st_mode & 0o777), "0o600")
+            yml = (out / "etc/cloudflared/config.yml").read_text()
+            self.assertIn("tunnel: 123e4567-e89b-12d3-a456-426614174000", yml)
+            self.assertIn("hostname: home.example.com", yml)
+            self.assertIn("service: http://localhost:8123", yml)
+            self.assertIn("service: http_status:404", yml)
+
+    def test_both_modes_rejected(self):
+        cfg = self.local_cfg(CLOUDFLARE_TUNNEL_TOKEN="eyJhbGciOiJIUzI1NiJ9.long.token.value.here")
+        errs = [e for e in gen.validate(cfg) if "только один" in e]
+        self.assertTrue(errs)
+
+    def test_bad_credentials_rejected(self):
+        for bad in ("{not json", '{"TunnelID":"nope"}', '[]'):
+            cfg = self.local_cfg(CLOUDFLARE_CREDENTIALS_JSON=bad)
+            errs = [e for e in gen.validate(cfg) if "CLOUDFLARE" in e]
+            self.assertTrue(errs, bad)
+
+    def test_local_requires_domains(self):
+        cfg = self.local_cfg(CLOUDFLARE_HOME_DOMAIN="not a domain")
+        errs = [e for e in gen.validate(cfg) if "CLOUDFLARE_HOME_DOMAIN" in e]
+        self.assertTrue(errs)

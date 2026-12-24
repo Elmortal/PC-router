@@ -16,6 +16,7 @@ STOP=10
 USE_PROCD=1
 
 TOKEN_FILE=/etc/cloudflared/token
+CONFIG_FILE=/etc/cloudflared/config.yml
 CF_VERSION="2024.12.2"
 CF_URL_PINNED="https://github.com/cloudflare/cloudflared/releases/download/${CF_VERSION}/cloudflared-linux-amd64"
 CF_URL_LATEST="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
@@ -67,16 +68,31 @@ ensure_bin() {
 }
 
 start_service() {
-    [ -f "$TOKEN_FILE" ] || return 0
-    local token bin
-    token="$(tr -d ' \r\n' < "$TOKEN_FILE" 2>/dev/null)"
-    [ -n "$token" ] || return 0
+    # Локальный режим (без Zero Trust): config.yml + credentials JSON на устройстве.
+    # Remote режим: токен удалённо управляемого туннеля из Zero Trust dashboard.
+    local bin
     bin="$(ensure_bin)" || {
         logger -t pc-router-cloudflared "не удалось получить бинарник cloudflared (проверьте интернет у аплинка)"
         return 1
     }
     procd_open_instance
-    procd_set_param command "$bin" tunnel --no-autoupdate run --token "$token"
+    if [ -f "$CONFIG_FILE" ]; then
+        local tid=""
+        tid="$(awk '/^tunnel:/{print $2; exit}' "$CONFIG_FILE" 2>/dev/null)"
+        if [ -n "$tid" ]; then
+            procd_set_param command "$bin" tunnel --config "$CONFIG_FILE" run "$tid"
+        else
+            procd_set_param command "$bin" tunnel --config "$CONFIG_FILE" run
+        fi
+    elif [ -f "$TOKEN_FILE" ]; then
+        local token
+        token="$(tr -d ' \r\n' < "$TOKEN_FILE" 2>/dev/null)"
+        [ -n "$token" ] || { procd_close_instance; return 0; }
+        procd_set_param command "$bin" tunnel --no-autoupdate run --token "$token"
+    else
+        procd_close_instance
+        return 0
+    fi
     procd_set_param respawn 3600 5 5
     procd_set_param stdout 1
     procd_set_param stderr 1

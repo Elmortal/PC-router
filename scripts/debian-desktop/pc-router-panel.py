@@ -189,7 +189,8 @@ def build_status():
             "traffic_stats": False,
             "upnp": False,
             "relay": {"enabled": False, "server": "", "ha_remote_port": "", "panel_remote_port": ""},
-            "cloudflare_tunnel": Path(os.environ.get("PCR_CF_TOKEN_FILE", "/etc/cloudflared/token")).is_file(),
+            "cloudflare_tunnel": Path(os.environ.get("PCR_CF_TOKEN_FILE", "/etc/cloudflared/token")).is_file()
+            or Path(os.environ.get("PCR_CF_CONFIG_FILE", "/etc/cloudflared/config.yml")).is_file(),
         },
         "build": {"openwrt": "debian", "git_commit": "", "date": "", "tag": "debian-desktop"},
     }

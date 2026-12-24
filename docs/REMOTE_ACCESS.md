@@ -194,6 +194,51 @@ WireGuard+DDNS (разделы выше) и frp не исключают друг
    открой `https://home.example.com` — сначала код доступа Cloudflare
    (если включена Access-политика), затем обычный экран входа HA.
 
+### Без Zero Trust и без карты: локально управляемый туннель
+
+Если Cloudflare Zero Trust при регистрации просит карту, недоступен из вашей
+страны или просто не нужен — есть **локальный режим** того же туннеля:
+маршруты хранятся в `config.yml` на самом роутере, а создаётся туннель
+командами cloudflared на вашем ПК. Нужны только бесплатный аккаунт Cloudflare
+и домен на её DNS (шаг 1 выше) — ни Zero Trust, ни карты.
+
+1. **Скачайте cloudflared на свой ПК** (Windows/macOS/Linux):
+   `cloudflared.exe` с https://github.com/cloudflare/cloudflared/releases
+   (для Windows — `cloudflared-windows-amd64.exe`).
+2. **Войдите в аккаунт и создайте туннель** (откроется браузер, выберите свой домен):
+   ```bat
+   cloudflared tunnel login
+   cloudflared tunnel create pcrouter
+   ```
+   Создастся файл `~/.cloudflared/<TunnelID>.json` (credentials) — он понадобится на шаге 5.
+3. **Пропишите DNS-маршруты** (создаст проксируемые CNAME-записи у Cloudflare):
+   ```bat
+   cloudflared tunnel route dns pcrouter home.example.com
+   cloudflared tunnel route dns pcrouter panel.example.com
+   ```
+4. **На роутере** в `config.env`: `ENABLE_CLOUDFLARE=1`,
+   `CLOUDFLARE_HOME_DOMAIN=home.example.com`, `CLOUDFLARE_PANEL_DOMAIN=panel.example.com`;
+   в `config.secrets.env` — **`CLOUDFLARE_CREDENTIALS_JSON=<содержимое <TunnelID>.json одной строкой>`**
+   (пример строки — в шаблоне секретов; токен Zero Trust при этом задавать нельзя —
+   генератор не примет оба одновременно). Пересоберите/обновите образ.
+   На уже работающем устройстве можно положить файлы вручную:
+   `/etc/cloudflared/config.yml` + `/etc/cloudflared/<TunnelID>.json` (600)
+   и включить службу `/etc/init.d/pc-router-cloudflared`.
+   Debian-профиль: те же три переменные — установщику.
+5. **Проверка** — как в remote-режиме (`logread | grep cloudflared`, затем домены снаружи).
+
+Честные отличия локального режима от remote (Zero Trust):
+
+- **Нет Access-политик**: домены `home.*`/`panel.*` открыты любому, кто их знает.
+  Защита — обязательный пароль Home Assistant (никогда не оставляйте HA без пароля!)
+  и то, что панель только читает статус. Случайный длинный поддомен — не защита, а лишь шум.
+- Маршруты меняются правкой `config.yml` и пересборкой/обновлением, а не из веба.
+- Зато ноль зависимости от Zero Trust: ни карты, ни командной регистрации, ни оплаты;
+  сам туннель и DNS-маршруты создаются бесплатным аккаунтом с доменом.
+
+Если и аккаунт Cloudflare из вашей страны создать нельзя — остаётся frp на своём VPS
+(раздел выше) или Tailscale.
+
 ### frp или Cloudflare Tunnel — что выбрать
 
 | | frp на своём VPS | Cloudflare Tunnel |

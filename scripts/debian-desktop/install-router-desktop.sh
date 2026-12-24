@@ -54,6 +54,9 @@ FRP_REMOTE_PANEL_PORT="${FRP_REMOTE_PANEL_PORT:-18080}"
 FRP_VERSION="${FRP_VERSION:-0.62.1}"
 CLOUDFLARE_TUNNEL_TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-}"
 CLOUDFLARED_VERSION="${CLOUDFLARED_VERSION:-2024.12.2}"
+CLOUDFLARE_CREDENTIALS_JSON="${CLOUDFLARE_CREDENTIALS_JSON:-}"
+CLOUDFLARE_HOME_DOMAIN="${CLOUDFLARE_HOME_DOMAIN:-}"
+CLOUDFLARE_PANEL_DOMAIN="${CLOUDFLARE_PANEL_DOMAIN:-}"
 PANEL_DIR="/opt/pc-router"
 LAN_PREFIX="$(printf '%s' "$LAN_IP" | cut -d. -f1-3)"
 
@@ -313,7 +316,10 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
     run systemctl enable pc-router-frpc
-elif [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then
+elif [ -n "$CLOUDFLARE_CREDENTIALS_JSON" ]; then
+    echo "  Cloudflare (local): https://$CLOUDFLARE_HOME_DOMAIN -> HA · https://$CLOUDFLARE_PANEL_DOMAIN -> панель (DNS-маршруты создаются `cloudflared tunnel route dns` на вашем ПК)"
+fi
+if [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then
     log "[8/9] Cloudflare Tunnel (KeenDNS-аналог без VPS): маршруты home.* -> :8123 задаются в Zero Trust"
     if ! run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"; then
         run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
@@ -340,8 +346,49 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
     run systemctl enable pc-router-cloudflared
+elif [ -n "$CLOUDFLARE_CREDENTIALS_JSON" ]; then
+    log "[8/9] Cloudflare Tunnel локальный (без Zero Trust): $CLOUDFLARE_HOME_DOMAIN -> :8123, $CLOUDFLARE_PANEL_DOMAIN -> :80"
+    if ! run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"; then
+        run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+    fi
+    run chmod +x /tmp/cloudflared
+    run install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
+    # TunnelID достаём из credentials JSON (python3 в пакете уже есть)
+    CF_TID="$(printf '%s' "$CLOUDFLARE_CREDENTIALS_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("TunnelID",""))' 2>/dev/null || true)"
+    [ -n "$CF_TID" ] || { echo "CLOUDFLARE_CREDENTIALS_JSON не парсится или нет TunnelID" >&2; exit 1; }
+    run mkdir -p /etc/cloudflared
+    write_file "/etc/cloudflared/$CF_TID.json" <<EOF
+$CLOUDFLARE_CREDENTIALS_JSON
+EOF
+    run chmod 600 "/etc/cloudflared/$CF_TID.json"
+    write_file /etc/cloudflared/config.yml <<EOF
+tunnel: $CF_TID
+credentials-file: /etc/cloudflared/$CF_TID.json
+no-autoupdate: true
+ingress:
+  - hostname: $CLOUDFLARE_HOME_DOMAIN
+    service: http://localhost:8123
+  - hostname: $CLOUDFLARE_PANEL_DOMAIN
+    service: http://localhost:80
+  - service: http_status:404
+EOF
+    write_file /etc/systemd/system/pc-router-cloudflared.service <<EOF
+[Unit]
+Description=PC-router Cloudflare Tunnel client (local mode)
+After=network-online.target pc-router-panel.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/bin/sh -c 'exec /usr/local/bin/cloudflared tunnel --config /etc/cloudflared/config.yml run "\$(awk "/^tunnel:/{print \$2; exit}" /etc/cloudflared/config.yml)"'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    run systemctl enable pc-router-cloudflared
 else
-    log "[8/9] Релей не задан (ни FRP_SERVER_ADDR, ни CLOUDFLARE_TUNNEL_TOKEN) — пропуск"
+    log "[8/9] Релей не задан (ни FRP_SERVER_ADDR, ни Cloudflare) — пропуск"
 fi
 
 # ── 9. Панель + киоск KDE ────────────────────────────────────────────────────
