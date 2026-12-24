@@ -46,6 +46,9 @@ LAN_NETMASK="${LAN_NETMASK:-255.255.255.0}"
 STORAGE_PATH="${STORAGE_PATH:-/mnt/storage}"
 TIME_ZONE="${TIME_ZONE:-Europe/Amsterdam}"
 DESKTOP_USER="${DESKTOP_USER:-router}"
+# Пароль пользователя рабочего стола (нужен для входа в TTY при проблемах с GUI;
+# по умолчанию равен имени пользователя — смените после установки: passwd $DESKTOP_USER)
+DESKTOP_PASSWORD="${DESKTOP_PASSWORD:-$DESKTOP_USER}"
 WIFI_BAND="${WIFI_BAND:-5}"
 FRP_SERVER_ADDR="${FRP_SERVER_ADDR:-}"
 FRP_SERVER_PORT="${FRP_SERVER_PORT:-7000}"
@@ -95,10 +98,14 @@ run apt-get install -y kde-plasma-desktop sddm chromium network-manager hostapd 
 # ── 2. Пользователь рабочего стола + автологин ───────────────────────────────
 log "[2/9] Пользователь $DESKTOP_USER и автологин KDE"
 if [ "$DRY_RUN" = "1" ]; then
-    echo "+ useradd -m -s /bin/bash $DESKTOP_USER (если нет); группы: sudo,video,render,input,audio,docker"
+    echo "+ useradd -m -s /bin/bash $DESKTOP_USER (если нет, пароль: $DESKTOP_PASSWORD — смените!); группы: sudo,video,render,input,audio,docker"
 else
     id "$DESKTOP_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$DESKTOP_USER"
     usermod -aG sudo,video,render,input,audio,docker "$DESKTOP_USER" || true
+    # Без пароля в TTY не войти (useradd создаёт заблокированный аккаунт) — задаём,
+    # иначе при сбое GUI/автологина спасти машину будет нечем.
+    printf '%s:%s\n' "$DESKTOP_USER" "$DESKTOP_PASSWORD" | chpasswd || true
+    echo "Пароль пользователя $DESKTOP_USER: $DESKTOP_PASSWORD (смените: passwd $DESKTOP_USER)"
 fi
 write_file /etc/sudoers.d/pc-router <<EOF
 # PC-router desktop profile: пользователь рабочего стола может sudo без пароля
@@ -126,6 +133,9 @@ for n in /sys/class/net/eth*; do
 done
 [ -n "$LAN_IF" ] || LAN_IF="$UPLINK_IF"
 log "[3/9] Интерфейсы: uplink=$UPLINK_IF (шлюз $UPSTREAM_GW), LAN=$LAN_IF, STA=$STA_IFACE, AP=$AP_IFACE"
+if [ "$LAN_IF" = "$UPLINK_IF" ]; then
+    log "ВНИМАНИЕ: сетевой Ethernet-интерфейс один — LAN-адрес $LAN_IP будет добавлен вторым адресом на $UPLINK_IF (адрес аплинка не сбрасывается). Для полноценного роутера нужна вторая сетевая карта или WiFi-аплинк."
+fi
 
 write_file /etc/sysctl.d/99-pc-router.conf <<EOF
 net.ipv4.ip_forward=1
@@ -138,7 +148,8 @@ write_file /usr/local/sbin/pc-router-lan-up.sh <<EOF
 # PC-router: виртуальный AP-интерфейс + адреса LAN (вызывается systemd-юнитом)
 iw phy phy0 interface add $AP_IFACE type __ap 2>/dev/null || true
 ip link set $AP_IFACE up 2>/dev/null || true
-ip addr flush dev $LAN_IF 2>/dev/null || true
+# Сбрасываем адреса LAN-интерфейса ТОЛЬКО если это не аплинк: иначе ПК потеряет интернет.
+[ "$LAN_IF" != "$UPLINK_IF" ] && ip addr flush dev $LAN_IF 2>/dev/null || true
 ip addr add $LAN_IP/24 dev $LAN_IF 2>/dev/null || true
 ip addr add $LAN_IP/24 dev $AP_IFACE 2>/dev/null || true
 ip link set $LAN_IF up 2>/dev/null || true
@@ -203,8 +214,7 @@ EOF
 # ── 5. DHCP/DNS (dnsmasq) + WiFi-точка (hostapd), аплинк WiFi (NM) ───────────
 log "[5/9] dnsmasq + hostapd (AP $AP_SSID), аплинк $STA_IFACE"
 write_file /etc/dnsmasq.d/pc-router.conf <<EOF
-interface=$LAN_IF
-interface=$AP_IFACE
+$([ "$LAN_IF" != "$UPLINK_IF" ] && printf 'interface=%s\n' "$LAN_IF")interface=$AP_IFACE
 bind-interfaces
 domain=lan
 local=/lan/
