@@ -666,7 +666,7 @@ class TestDebianDesktopProfile(unittest.TestCase):
                        "unmask hostapd", "DESKTOP_PASSWORD", "chpasswd",
                        "/sys/class/net/enp", "'wlo*'",
                        "nmcli connection delete pc-router-uplink || true",
-                       "WIFI_COUNTRY", "phy80211"):
+                       "WIFI_COUNTRY", "phy80211", '"tailscale0"', "sta_ch"):
             self.assertIn(needle, text)
         self.assertIn("DESKTOP.md", (ROOT / "README.md").read_text())
 

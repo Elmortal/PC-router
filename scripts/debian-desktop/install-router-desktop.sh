@@ -170,6 +170,20 @@ write_file /usr/local/sbin/pc-router-lan-up.sh <<EOF
 # PC-router: виртуальный AP-интерфейс + адреса LAN (вызывается systemd-юнитом)
 iw phy $PHY_NAME interface add $AP_IFACE type __ap 2>/dev/null || true
 ip link set $AP_IFACE up 2>/dev/null || true
+# Одна радиокарта: AP обязан работать на канале STA-подключения, иначе hostapd
+# падает при старте (разные hw_mode/channel на одном радио драйвер не примет).
+# Синхронизируем конфиг hostapd с фактическим каналом STA, если он подключён.
+sta_info="\$(iw dev $STA_IFACE info 2>/dev/null)"
+sta_ch="\$(printf '%s\n' "\$sta_info" | awk '/channel [0-9]+/{print \$2; exit}')"
+sta_freq="\$(printf '%s\n' "\$sta_info" | awk '/channel [0-9]+ \(/{f=\$3; gsub(/[^0-9]/,"",f); print f; exit}')"
+if [ -n "\$sta_ch" ]; then
+    sed -i "s/^channel=.*/channel=\$sta_ch/" /etc/hostapd/pc-router.conf 2>/dev/null || true
+    if [ -n "\$sta_freq" ] && [ "\$sta_freq" -lt 3000 ] 2>/dev/null; then
+        sed -i "s/^hw_mode=.*/hw_mode=g/" /etc/hostapd/pc-router.conf 2>/dev/null || true
+    elif [ -n "\$sta_freq" ]; then
+        sed -i "s/^hw_mode=.*/hw_mode=a/" /etc/hostapd/pc-router.conf 2>/dev/null || true
+    fi
+fi
 # Сбрасываем адреса LAN-интерфейса ТОЛЬКО если это не аплинк: иначе ПК потеряет интернет.
 [ "$LAN_IF" != "$UPLINK_IF" ] && ip addr flush dev $LAN_IF 2>/dev/null || true
 ip addr add $LAN_IP/24 dev $LAN_IF 2>/dev/null || true
@@ -204,7 +218,7 @@ table ip pcrouter {
     chain forward {
         type filter hook forward priority 0; policy drop;
         ct state established,related accept
-        iifname { "$LAN_IF", "$AP_IFACE", "wg0" } accept
+        iifname { "$LAN_IF", "$AP_IFACE", "wg0", "tailscale0" } accept
     }
     chain input {
         type filter hook input priority 0; policy drop;
@@ -212,8 +226,8 @@ table ip pcrouter {
         ct state established,related accept
         ip protocol icmp accept
         iifname "$UPLINK_IF" udp dport 68 accept
-        iifname { "$LAN_IF", "$AP_IFACE", "wg0" } udp dport { 53, 67 } accept
-        iifname { "$LAN_IF", "$AP_IFACE", "wg0" } tcp dport { 22, 80, 443, 445, 8123, 8082, 9091 } accept
+        iifname { "$LAN_IF", "$AP_IFACE", "wg0", "tailscale0" } udp dport { 53, 67 } accept
+        iifname { "$LAN_IF", "$AP_IFACE", "wg0", "tailscale0" } tcp dport { 22, 80, 443, 445, 8123, 8082, 9091 } accept
     }
 }
 EOF
@@ -472,7 +486,7 @@ EOF
 run systemctl daemon-reload
 run systemctl enable pc-router-lan.service pc-router-firewall.service pc-router-panel.service hostapd dnsmasq
 
-USER_HOME="$(getent passwd "$DESKTOP_USER" 2>/dev/null | cut -d: -f6)"
+USER_HOME="$(getent passwd "$DESKTOP_USER" 2>/dev/null | cut -d: -f6 || true)"
 [ -n "$USER_HOME" ] || USER_HOME="/home/$DESKTOP_USER"
 write_file "$USER_HOME/.config/autostart/pc-router-panel.desktop" <<EOF
 [Desktop Entry]

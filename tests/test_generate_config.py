@@ -549,6 +549,20 @@ class TestTailscale(unittest.TestCase):
         self.assertEqual(gen.validate(cfg3), [])
         self.assertEqual(gen.tailscale_routes(cfg3), "")
 
+    def test_tailscale_firewall_zone_and_network(self):
+        cfg = base_cfg(ENABLE_TAILSCALE="1",
+                       TAILSCALE_AUTHKEY="tskey-auth-k1234567890abcdef")
+        fw = gen.gen_firewall(cfg)
+        self.assertIn("option name 'tailscale'", fw)
+        self.assertIn("list network 'tailscale'", fw)
+        self.assertIn("option src 'tailscale'", fw)
+        net = gen.gen_network(cfg)
+        self.assertIn("config interface 'tailscale'", net)
+        self.assertIn("option device 'tailscale0'", net)
+        cfg_off = base_cfg()
+        self.assertNotIn("option name 'tailscale'", gen.gen_firewall(cfg_off))
+        self.assertNotIn("tailscale0", gen.gen_network(cfg_off))
+
     def test_tailscale_no_authkey_warns(self):
         cfg = base_cfg(ENABLE_TAILSCALE="1")
         self.assertEqual(gen.validate(cfg), [])
