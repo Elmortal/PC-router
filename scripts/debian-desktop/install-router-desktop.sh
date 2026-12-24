@@ -12,7 +12,8 @@
 #     dnsmasq (LAN 192.168.5.0/24), hostapd (своя WiFi-точка),
 #     NetworkManager — только для WiFi-аплинка (STA), если задан UPLINK_SSID;
 #   * контейнеры HA/FileBrowser/Samba — существующим
-#     scripts/install-debian-services.sh;
+#     scripts/install-debian-services.sh (FILEBROWSER_ADMIN_USER/PASSWORD
+#     из окружения зададут вход в File Browser);
 #   * WireGuard (pc-router-vpn, файловый бэкенд) и панель
 #     (scripts/debian-desktop/pc-router-panel.py, порт 80);
 #   * релей по выбору: frp на вашем VPS (FRP_SERVER_ADDR), Cloudflare Tunnel
@@ -67,22 +68,54 @@ TAILSCALE_AUTHKEY="${TAILSCALE_AUTHKEY:-}"
 TAILSCALE_HOSTNAME="${TAILSCALE_HOSTNAME:-pc-router}"
 PANEL_DIR="/opt/pc-router"
 LAN_PREFIX="$(printf '%s' "$LAN_IP" | cut -d. -f1-3)"
+while [ "$STORAGE_PATH" != "/" ]; do
+    case "$STORAGE_PATH" in */) STORAGE_PATH="${STORAGE_PATH%/}" ;; *) break ;; esac
+done
 
 log() { echo "==> $*"; }
+redact_secrets() { # $1 без значений секретов — для dry-run вывода (его часто прикладывают к багам)
+    local s="$1" v
+    for v in AP_PASSWORD UPLINK_PASSWORD DESKTOP_PASSWORD FRP_TOKEN CLOUDFLARE_TUNNEL_TOKEN CLOUDFLARE_CREDENTIALS_JSON TAILSCALE_AUTHKEY; do
+        if [ -n "${!v}" ]; then s="${s//"${!v}"/***}"; fi
+    done
+    printf '%s' "$s"
+}
 run() {
-    if [ "$DRY_RUN" = "1" ]; then echo "+ $*"; else "$@"; fi
+    if [ "$DRY_RUN" = "1" ]; then printf '+ %s\n' "$(redact_secrets "$*")"; else "$@"; fi
 }
 write_file() { # write_file PATH < content
     local path="$1" content
     content="$(cat)"
     if [ "$DRY_RUN" = "1" ]; then
         echo "[dry-run] write $path:"
-        printf '%s\n' "$content" | sed 's/^/    /'
+        printf '%s\n' "$(redact_secrets "$content")" | sed 's/^/    /'
         return 0
     fi
     mkdir -p "$(dirname "$path")"
     printf '%s\n' "$content" > "$path"
 }
+
+# --- Валидация окружения: падаем ДО изменений с понятной ошибкой, а не молчащим hostapd ---
+die() { echo "ОШИБКА: $*" >&2; exit 1; }
+case "$DESKTOP_USER" in
+    ''|*[!a-z0-9_-]*|[0-9]*) die "DESKTOP_USER='$DESKTOP_USER' недопустим (строчные буквы/цифры/_/-, не с цифры)" ;;
+esac
+case "$LAN_IP" in
+    *[!0-9.]*|'') die "LAN_IP='$LAN_IP' — не IPv4-адрес" ;;
+esac
+[ "$(printf '%s' "$LAN_IP" | awk -F. '{print NF}')" = "4" ] || die "LAN_IP='$LAN_IP' — не IPv4-адрес"
+[ "$LAN_NETMASK" = "255.255.255.0" ] || die "LAN_NETMASK='$LAN_NETMASK': десктопный профиль рассчитан на /24 (255.255.255.0)"
+WIFI_COUNTRY="$(printf '%s' "$WIFI_COUNTRY" | tr '[:lower:]' '[:upper:]')"
+case "$WIFI_COUNTRY" in
+    [A-Z][A-Z]) ;;
+    *) die "WIFI_COUNTRY='$WIFI_COUNTRY' должен быть кодом из двух букв (RU, NL, DE…)" ;;
+esac
+if [ -n "$AP_PASSWORD" ]; then
+    len="$(printf '%s' "$AP_PASSWORD" | wc -c)"
+    { [ "$len" -ge 8 ] && [ "$len" -le 63 ]; } || die "AP_PASSWORD длиной $len байт: WPA2 требует 8–63 — hostapd с таким паролем не запустится. Задайте длинный пароль или пустой для открытой сети."
+fi
+len="$(printf '%s' "$AP_SSID" | wc -c)"
+[ "$len" -le 32 ] || die "AP_SSID длиннее 32 байт — больше не позволяет стандарт WiFi"
 
 if [ "$DRY_RUN" != "1" ] && [ "$(id -u)" != "0" ]; then
     echo "Нужны права root. Запуск: sudo AP_SSID=... $0" >&2
@@ -100,14 +133,22 @@ run apt-get install -y kde-plasma-desktop sddm chromium network-manager hostapd 
 # ── 2. Пользователь рабочего стола + автологин ───────────────────────────────
 log "[2/9] Пользователь $DESKTOP_USER и автологин KDE"
 if [ "$DRY_RUN" = "1" ]; then
-    echo "+ useradd -m -s /bin/bash $DESKTOP_USER (если нет, пароль: $DESKTOP_PASSWORD — смените!); группы: sudo,video,render,input,audio,docker"
+    echo "+ useradd -m -s /bin/bash $DESKTOP_USER (если нет; пароль задаётся из DESKTOP_PASSWORD); группы: sudo,video,render,input,audio,docker"
 else
-    id "$DESKTOP_USER" >/dev/null 2>&1 || useradd -m -s /bin/bash "$DESKTOP_USER"
+    # Пароль задаём только новому пользователю или заблокированному аккаунту
+    # (создан старым установщиком без пароля): повторный запуск НЕ должен
+    # сбрасывать пароль, который пользователь сменил после установки.
+    if id "$DESKTOP_USER" >/dev/null 2>&1; then
+        if [ "$(passwd -S "$DESKTOP_USER" 2>/dev/null | awk '{print $2}')" = "L" ]; then
+            printf '%s:%s\n' "$DESKTOP_USER" "$DESKTOP_PASSWORD" | chpasswd || true
+            echo "Аккаунт $DESKTOP_USER был заблокирован — задан пароль: $DESKTOP_PASSWORD (смените: passwd $DESKTOP_USER)"
+        fi
+    else
+        useradd -m -s /bin/bash "$DESKTOP_USER"
+        printf '%s:%s\n' "$DESKTOP_USER" "$DESKTOP_PASSWORD" | chpasswd || true
+        echo "Пароль пользователя $DESKTOP_USER: $DESKTOP_PASSWORD (смените: passwd $DESKTOP_USER)"
+    fi
     usermod -aG sudo,video,render,input,audio,docker "$DESKTOP_USER" || true
-    # Без пароля в TTY не войти (useradd создаёт заблокированный аккаунт) — задаём,
-    # иначе при сбое GUI/автологина спасти машину будет нечем.
-    printf '%s:%s\n' "$DESKTOP_USER" "$DESKTOP_PASSWORD" | chpasswd || true
-    echo "Пароль пользователя $DESKTOP_USER: $DESKTOP_PASSWORD (смените: passwd $DESKTOP_USER)"
 fi
 write_file /etc/sudoers.d/pc-router <<EOF
 # PC-router desktop profile: пользователь рабочего стола может sudo без пароля
@@ -127,6 +168,7 @@ UPLINK_IF="$(ip route 2>/dev/null | awk '/^default/{print $5; exit}')"
 [ -n "$UPLINK_IF" ] || UPLINK_IF="eth0"
 UPSTREAM_GW="$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')"
 [ -n "$UPSTREAM_GW" ] || UPSTREAM_GW="192.168.0.1"
+case "$UPSTREAM_GW" in *[!0-9.]*|'') UPSTREAM_GW="192.168.0.1" ;; esac
 # Ubuntu использует предсказуемые имена: enp*/eno*/ens* (PCI), enx* (USB), wl* (WiFi).
 # Старый поиск только по eth* такие интерфейсы не находил (LAN ошибочно попадал
 # на WiFi-аплинк wlo1). Ищем среди всех ethernet-имён, USB — последним.
@@ -155,6 +197,7 @@ fi
 PHY_NAME="phy0"
 [ -r "/sys/class/net/$STA_IFACE/phy80211/name" ] && PHY_NAME="$(cat "/sys/class/net/$STA_IFACE/phy80211/name" 2>/dev/null || echo phy0)"
 log "[3/9] Интерфейсы: uplink=$UPLINK_IF (шлюз $UPSTREAM_GW), LAN=$LAN_IF, STA=$STA_IFACE, AP=$AP_IFACE"
+[ -e "/sys/class/net/$STA_IFACE" ] || log "ВНИМАНИЕ: STA-интерфейс $STA_IFACE не найден — WiFi-аплинк и точка доступа будут недоступны (проверьте STA_IFACE и радиокарту)"
 if [ "$LAN_IF" = "$UPLINK_IF" ]; then
     log "ВНИМАНИЕ: сетевой Ethernet-интерфейс один — LAN-адрес $LAN_IP будет добавлен вторым адресом на $UPLINK_IF (адрес аплинка не сбрасывается). Для полноценного роутера нужна вторая сетевая карта или WiFi-аплинк."
 fi
@@ -336,7 +379,9 @@ run systemctl enable wg-quick@wg0
 # ── 8. Релей (KeenDNS-аналог): свой VPS (frp) ИЛИ Cloudflare Tunnel (без VPS) ──
 if [ -n "$FRP_SERVER_ADDR" ]; then
     log "[8/9] frpc-релей -> $FRP_SERVER_ADDR:$FRP_SERVER_PORT"
-    arch="$(uname -m)"; [ "$arch" = "x86_64" ] && arch="amd64"
+    arch="$(uname -m)"
+    case "$arch" in x86_64) arch="amd64" ;; aarch64|arm64) arch="arm64" ;; i386|i686) arch="386" ;; esac
+    FRP_TOKEN_ESC="$(printf '%s' "$FRP_TOKEN" | sed 's/\\/\\\\/g; s/"/\\"/g')"
     run curl -fsSL -o /tmp/frp.tar.gz "https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}/frp_${FRP_VERSION}_linux_${arch}.tar.gz"
     run tar -xzf /tmp/frp.tar.gz -C /tmp
     run install -m 0755 "/tmp/frp_${FRP_VERSION}_linux_${arch}/frpc" /usr/local/bin/frpc
@@ -344,7 +389,7 @@ if [ -n "$FRP_SERVER_ADDR" ]; then
 serverAddr = "$FRP_SERVER_ADDR"
 serverPort = $FRP_SERVER_PORT
 auth.method = "token"
-auth.token = "$FRP_TOKEN"
+auth.token = "$FRP_TOKEN_ESC"
 
 [[proxies]]
 name = "pcrouter-ha"
@@ -376,16 +421,18 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
     run systemctl enable pc-router-frpc
+    run systemctl restart pc-router-frpc || log "ВНИМАНИЕ: frpc не перезапустился — см. journalctl -u pc-router-frpc -n 20"
 elif [ -n "$CLOUDFLARE_CREDENTIALS_JSON" ]; then
     echo "  Cloudflare (local): https://$CLOUDFLARE_HOME_DOMAIN -> HA · https://$CLOUDFLARE_PANEL_DOMAIN -> панель (DNS-маршруты создаются `cloudflared tunnel route dns` на вашем ПК)"
 fi
 if [ -n "$TAILSCALE_AUTHKEY" ]; then
     echo "  Tailscale:   имя $TAILSCALE_HOSTNAME.<tailnet>.ts.net (MagicDNS) с приложения Tailscale; маршруты LAN одобрите в админке"
 fi
+cf_arch="$(uname -m)"; case "$cf_arch" in x86_64) cf_arch="amd64" ;; aarch64|arm64) cf_arch="arm64" ;; esac
 if [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then
     log "[8/9] Cloudflare Tunnel (KeenDNS-аналог без VPS): маршруты home.* -> :8123 задаются в Zero Trust"
-    if ! run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"; then
-        run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+    if ! run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-$cf_arch"; then
+        run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$cf_arch"
     fi
     run chmod +x /tmp/cloudflared
     run install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
@@ -409,10 +456,11 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
     run systemctl enable pc-router-cloudflared
+    run systemctl restart pc-router-cloudflared || log "ВНИМАНИЕ: cloudflared не перезапустился — см. journalctl -u pc-router-cloudflared -n 20"
 elif [ -n "$CLOUDFLARE_CREDENTIALS_JSON" ]; then
     log "[8/9] Cloudflare Tunnel локальный (без Zero Trust): $CLOUDFLARE_HOME_DOMAIN -> :8123, $CLOUDFLARE_PANEL_DOMAIN -> :80"
-    if ! run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"; then
-        run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+    if ! run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-$cf_arch"; then
+        run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$cf_arch"
     fi
     run chmod +x /tmp/cloudflared
     run install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
@@ -442,7 +490,7 @@ After=network-online.target pc-router-panel.service
 Wants=network-online.target
 
 [Service]
-ExecStart=/bin/sh -c 'exec /usr/local/bin/cloudflared tunnel --config /etc/cloudflared/config.yml run "\$(awk "/^tunnel:/{print \$2; exit}" /etc/cloudflared/config.yml)"'
+ExecStart=/usr/local/bin/cloudflared tunnel --config /etc/cloudflared/config.yml run $CF_TID
 Restart=always
 RestartSec=5
 
@@ -450,6 +498,7 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
     run systemctl enable pc-router-cloudflared
+    run systemctl restart pc-router-cloudflared || log "ВНИМАНИЕ: cloudflared не перезапустился — см. journalctl -u pc-router-cloudflared -n 20"
 elif [ -n "$TAILSCALE_AUTHKEY" ]; then
     log "[8/9] Tailscale (полностью бесплатно, без карты): MagicDNS-имя $TAILSCALE_HOSTNAME"
     run sh -c 'curl -fsSL https://tailscale.com/install.sh | sh'
@@ -470,17 +519,19 @@ log "[9/9] Панель (порт 80) и автозапуск киоска в KD
 run mkdir -p "$PANEL_DIR"
 run cp "$SCRIPT_DIR/pc-router-panel.py" "$PANEL_DIR/pc-router-panel.py"
 run cp "$ROOT_DIR/openwrt/files/www/pc-router.html" "$PANEL_DIR/pc-router.html"
+systemd_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\"/g; s/\$/\$\$/g'; }
 write_file /etc/systemd/system/pc-router-panel.service <<EOF
 [Unit]
 Description=PC-router panel (Debian profile)
 After=network-online.target docker.service
 
 [Service]
-Environment=STORAGE_MOUNT=$STORAGE_PATH
-Environment=AP_SSID=$AP_SSID
-Environment=STA_IFACE=$STA_IFACE
-Environment=AP_IFACE=$AP_IFACE
-Environment=PC_ROUTER_PANEL_HTML=$PANEL_DIR/pc-router.html
+Environment="STORAGE_MOUNT=$(systemd_escape "$STORAGE_PATH")"
+Environment="LAN_IP=$(systemd_escape "$LAN_IP")"
+Environment="AP_SSID=$(systemd_escape "$AP_SSID")"
+Environment="STA_IFACE=$(systemd_escape "$STA_IFACE")"
+Environment="AP_IFACE=$(systemd_escape "$AP_IFACE")"
+Environment="PC_ROUTER_PANEL_HTML=$(systemd_escape "$PANEL_DIR/pc-router.html")"
 ExecStart=/usr/bin/python3 $PANEL_DIR/pc-router-panel.py --host 0.0.0.0 --port 80
 Restart=always
 RestartSec=3
@@ -490,6 +541,11 @@ WantedBy=multi-user.target
 EOF
 run systemctl daemon-reload
 run systemctl enable pc-router-lan.service pc-router-firewall.service pc-router-panel.service hostapd dnsmasq
+# Применяем конфиги сразу при повторном запуске (не только после reboot):
+run systemctl restart pc-router-lan.service || log "ВНИМАНИЕ: pc-router-lan не перезапустился — см. journalctl -u pc-router-lan -n 20"
+run systemctl restart pc-router-firewall.service || log "ВНИМАНИЕ: файрвол не перезапустился — см. journalctl -u pc-router-firewall -n 20"
+run systemctl restart hostapd dnsmasq || log "ВНИМАНИЕ: hostapd/dnsmasq не перезапустились — см. journalctl -u hostapd -u dnsmasq -n 30"
+run systemctl restart pc-router-panel.service || log "ВНИМАНИЕ: панель не перезапустилась — см. journalctl -u pc-router-panel -n 20"
 
 USER_HOME="$(getent passwd "$DESKTOP_USER" 2>/dev/null | cut -d: -f6 || true)"
 [ -n "$USER_HOME" ] || USER_HOME="/home/$DESKTOP_USER"
@@ -516,4 +572,6 @@ fi
 if [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then
     echo "  Cloudflare:  маршруты home.example.com -> http://localhost:8123 и panel.example.com -> http://localhost:80 задайте в Zero Trust (Networks -> Tunnels)"
 fi
+echo "  WiFi в KDE: если настройки WiFi не появились — sudo systemctl restart NetworkManager (unmanaged-devices применяется только так или после перезагрузки)"
+echo "  File Browser: вход admin/admin при первом запуске (или FILEBROWSER_ADMIN_USER из окружения) — смените пароль"
 echo "  Внимание: пользователь $DESKTOP_USER имеет sudo без пароля (см. /etc/sudoers.d/pc-router)."

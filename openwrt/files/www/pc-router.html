@@ -490,7 +490,7 @@
       ? ('DDNS включён: ' + (ddns.domain||'—'))
       : 'DDNS выключен: для подключения извне понадобится DDNS-домен или публичный IP.';
 
-    $('st-storage').textContent = s.storage_mounted ? 'Смонтировано' : 'Внутренний fallback';
+    $('st-storage').textContent = s.storage_mounted ? 'Смонтировано' : (s.mode === 'debian' ? 'Хранилище НЕ смонтировано' : 'Внутренний fallback');
     var m = /used=(\d+)%/.exec(s.storage_usage || '');
     $('storage-bar-fill').style.width = m ? m[1] + '%' : '0%';
     $('storage-text').textContent = (s.storage_usage || '—') + ' · путь: ' + (s.storage || '—');

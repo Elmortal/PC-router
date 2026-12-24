@@ -57,6 +57,15 @@ sudo AP_SSID=PC-Router AP_PASSWORD='ваш-пароль-wifi' \
 | DHCP/DNS клиентам | dnsmasq (пул `.100–.249`, DNS провайдера/главного роутера) |
 | Файрвол | nftables: LAN/AP/VPN → интернет разрешён, сервисы роутера — только из LAN/AP/VPN |
 | Home Assistant, File Browser, Samba, Zigbee | Существующий `scripts/install-debian-services.sh` (docker-юниты) |
+
+Переменные окружения для File Browser (необязательные):
+
+- `FILEBROWSER_ADMIN_USER` / `FILEBROWSER_ADMIN_PASSWORD` — при установке создадут
+  администратора File Browser; без них первый вход — `admin` / `admin` (смените пароль!).
+- `FB_DB_HOST` — каталог базы File Browser на хосте (по умолчанию
+  `/var/lib/pc-router/filebrowser`): база НЕ лежит на внешнем диске (на exFAT/NTFS
+  sqlite не работает), при обновлении старая БД из хранилища мигрирует автоматически.
+  Этот каталог и нужно включать в бэкап системы рядом с конфигом HA.
 | Панель управления | `scripts/debian-desktop/pc-router-panel.py` на порту 80 — та же страница и JSON, что в OpenWrt-профиле |
 | VPN | WireGuard тем же `pc-router-vpn` (файловый бэкенд: `/etc/wireguard/wg0.conf`, `wg-quick@wg0`) |
 | Удалённый доступ без публичного IP | frp на своём VPS (`FRP_SERVER_ADDR=...`), Cloudflare Tunnel (токен или локальный) или Tailscale бесплатно без карты (`TAILSCALE_AUTHKEY=...`) — см. REMOTE_ACCESS.md |

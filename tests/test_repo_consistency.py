@@ -150,7 +150,7 @@ class TestQemuPreflight(unittest.TestCase):
 
 class TestDebianDryRun(unittest.TestCase):
     def test_generates_units_with_images(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory():
             # OUT_DIR скрипта фиксирован (build/debian-services в репо) — проверяем там,
             # но запускаем с подставным storage path.
             r = run(["bash", "scripts/install-debian-services.sh", "--dry-run",
@@ -164,6 +164,12 @@ class TestDebianDryRun(unittest.TestCase):
             fb = (units / "pc-router-filebrowser.service").read_text()
             self.assertIn("8082:80", fb)
             self.assertIn("filebrowser/filebrowser:latest", fb)
+            # БД — в локальном каталоге хоста (/database), НЕ внутри хранилища:
+            # образ работает uid1000, а на exFAT/NTFS sqlite не работает.
+            self.assertIn("FB_DATABASE=/database/filebrowser.db", fb)
+            self.assertIn("/var/lib/pc-router/filebrowser:/database", fb)
+            self.assertIn("--user 0:0", fb)
+            self.assertNotIn("/srv/filebrowser/data", fb)
             self.assertTrue((units / "pc-router-zigbee2mqtt.service").exists())
 
 
@@ -183,6 +189,20 @@ class TestDockerConsistency(unittest.TestCase):
             self.assertIn(img, compose, f"{img} нет в docker-compose.yml")
             self.assertIn(img, services, f"{img} нет в OpenWrt services")
             self.assertIn(img, debian, f"{img} нет в debian installer")
+
+    def test_filebrowser_db_outside_storage_everywhere(self):
+        services = read("openwrt/files/usr/libexec/pc-router/services.sh")
+        self.assertIn("FB_DATABASE=/database/filebrowser.db", services)
+        self.assertIn("--user 0:0", services)
+        self.assertIn("filebrowser-data", services)
+        debian = read("scripts/install-debian-services.sh")
+        self.assertIn("FB_DB_HOST", debian)
+        self.assertIn("FB_DATABASE=/database/filebrowser.db", debian)
+        ha = read("openwrt/files/usr/sbin/pc-router-ha")
+        self.assertIn("filebrowser-data/filebrowser.db", ha)
+        status = read("openwrt/files/usr/sbin/pc-router-status")
+        for needle in ("storage_entries", "ap_up", "traffic_totals", "pcr_storage_base"):
+            self.assertIn(needle, status)
 
     def test_ports_consistent(self):
         compose = read("docker-compose.yml")
@@ -205,6 +225,11 @@ class TestDockerConsistency(unittest.TestCase):
         compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
         self.assertIn("homeassistant", compose["services"])
         self.assertIn("filebrowser", compose["services"])
+        fb = compose["services"]["filebrowser"]
+        self.assertEqual(str(fb["user"]), "0:0")
+        self.assertTrue(any("FB_DATABASE=/database/filebrowser.db" in e for e in fb["environment"]))
+        self.assertTrue(any(v.startswith("fb-data:") for v in fb["volumes"]))
+        self.assertIn("fb-data", compose["volumes"])
 
 
 class TestOverlayAndDocs(unittest.TestCase):
@@ -604,6 +629,11 @@ exit 0
             self.assertEqual(data["build"]["tag"], "v1.0.0-2026.12.24")
             self.assertIn("clients", data)
             self.assertIn("wan", data)
+            self.assertIsInstance(data["wifi"]["ap_up"], bool)
+            self.assertIn("ap_iface", data["wifi"])
+            self.assertIn("sta_iface", data["wifi"])
+            self.assertIsInstance(data.get("storage_entries"), list)
+            self.assertIn("traffic_totals", data["services"])
         # Условные пакеты новых сервисов — в сборке образа
         build_sh = read("scripts/build-openwrt-image.sh")
         for needle in ("wireguard-tools", "ddns-scripts", "transmission-daemon", "nlbwmon", "BUILD_TAG"):
@@ -667,7 +697,9 @@ class TestDebianDesktopProfile(unittest.TestCase):
                        "/sys/class/net/enp", "'wlo*'",
                        "nmcli connection delete pc-router-uplink || true",
                        "WIFI_COUNTRY", "phy80211", '"tailscale0"', "sta_ch",
-                       "UNMANAGED_LIST"):
+                       "UNMANAGED_LIST", "redact_secrets", "AP_PASSWORD длиной",
+                       "systemd_escape", "cf_arch", "restart pc-router-panel.service",
+                       "passwd -S"):
             self.assertIn(needle, text)
         self.assertIn("DESKTOP.md", (ROOT / "README.md").read_text())
 
@@ -716,8 +748,9 @@ class TestCloudflareTunnelConsistency(unittest.TestCase):
 
     def test_debian_installer_cloudflare_branch(self):
         text = (ROOT / "scripts/debian-desktop/install-router-desktop.sh").read_text()
-        for needle in ("CLOUDFLARE_TUNNEL_TOKEN", "cloudflared-linux-amd64",
-                       "pc-router-cloudflared.service", "/etc/cloudflared/token"):
+        for needle in ("CLOUDFLARE_TUNNEL_TOKEN", "cloudflared-linux-$cf_arch",
+                       "pc-router-cloudflared.service", "/etc/cloudflared/token",
+                       "run $CF_TID"):
             self.assertIn(needle, text)
 
     def test_docs_section(self):
@@ -893,6 +926,50 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         self.assertEqual(names, ["zdir", "afile.txt"])  # папки первыми, скрытые пропущены
         self.assertTrue(entries[0]["dir"])
         self.assertEqual(entries[1]["size_bytes"], 5)
+
+    def test_panel_lan_ip_env_preferred(self):
+        mod = self._load_panel()
+        old = os.environ.get("LAN_IP")
+        os.environ["LAN_IP"] = "192.168.5.99"
+        try:
+            self.assertEqual(mod.build_status()["lan_ip"], "192.168.5.99")
+        finally:
+            if old is None:
+                os.environ.pop("LAN_IP", None)
+            else:
+                os.environ["LAN_IP"] = old
+
+    def test_panel_mount_unescape_and_storage_normalize(self):
+        mod = self._load_panel()
+        self.assertEqual(mod._unescape_mount("/mnt/my\\040storage"), "/mnt/my storage")
+        self.assertFalse(mod.STORAGE.endswith("/"))
+        self.assertTrue(mod.STORAGE.startswith("/"))
+
+    def test_desktop_dry_run_redacts_secrets(self):
+        r = run(["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"],
+                env={"AP_PASSWORD": "ap-secret-42", "UPLINK_SSID": "Main",
+                     "UPLINK_PASSWORD": "uplink-secret-42",
+                     "TAILSCALE_AUTHKEY": "tskey-secret-42",
+                     "FRP_SERVER_ADDR": "vps.example.com", "FRP_TOKEN": "frp-secret-42"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = r.stdout + r.stderr
+        for secret in ("ap-secret-42", "uplink-secret-42", "tskey-secret-42", "frp-secret-42"):
+            self.assertNotIn(secret, out)
+
+    def test_desktop_validation_rejects_short_ap_password(self):
+        r = run(["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"],
+                env={"AP_PASSWORD": "short"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("8–63", r.stdout + r.stderr)
+
+    def test_desktop_cloudflare_local_unit_has_tunnel_id(self):
+        r = run(["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"],
+                env={"CLOUDFLARE_CREDENTIALS_JSON": '{"TunnelID":"tid-123","AccountTag":"a","TunnelSecret":"s"}',
+                     "CLOUDFLARE_HOME_DOMAIN": "home.example.com",
+                     "CLOUDFLARE_PANEL_DOMAIN": "panel.example.com"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("cloudflared tunnel --config /etc/cloudflared/config.yml run tid-123", r.stdout)
+        self.assertNotIn('run "$(awk', r.stdout)
 
     def test_dashboard_ids_preserved_and_sections(self):
         html = (ROOT / "openwrt/files/www/pc-router.html").read_text()

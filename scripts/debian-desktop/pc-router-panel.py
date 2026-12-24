@@ -21,7 +21,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-STORAGE = os.environ.get("STORAGE_MOUNT", "/mnt/storage")
+STORAGE = os.environ.get("STORAGE_MOUNT", "/mnt/storage").rstrip("/") or "/"
 WG_CONF = os.environ.get("PCR_WG_CONF_FILE", "/etc/wireguard/wg0.conf")
 def _detect_sta():
     names = [p.name for p in sorted(Path("/sys/class/net").glob("wl*"))]
@@ -146,7 +146,8 @@ def dhcp_clients():
         for line in p.read_text(errors="ignore").splitlines():
             parts = line.split()
             if len(parts) >= 4 and re.fullmatch(r"\d+\.\d+\.\d+\.\d+", parts[2]):
-                out.append({"mac": parts[1], "ip": parts[2], "hostname": parts[3]})
+                # dnsmasq пишет "*" для клиентов без имени — показываем пусто, не звёздочку
+                out.append({"mac": parts[1], "ip": parts[2], "hostname": "" if parts[3] == "*" else parts[3]})
         break
     return out
 
@@ -210,12 +211,17 @@ def vpn_info():
     return info
 
 
+def _unescape_mount(s):
+    # /proc/mounts экранирует пробел/таб/перевод строки как \040 \011 \012, обратный слэш — как \\.
+    return s.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\\\", "\\")
+
+
 def storage_info():
     mounted = False
     try:
         for line in Path("/proc/mounts").read_text(errors="ignore").splitlines():
             parts = line.split()
-            if len(parts) >= 2 and parts[1] == STORAGE:
+            if len(parts) >= 2 and _unescape_mount(parts[1]) == STORAGE:
                 mounted = True
                 break
     except Exception:
@@ -258,7 +264,9 @@ def storage_entries(limit=24):
 
 
 def build_status():
-    lan_ip = first_ipv4()
+    # LAN_IP из окружения (пишет установщик) точнее hostname -I, где первым
+    # может оказаться tailscale 100.x или docker-bridge адрес.
+    lan_ip = os.environ.get("LAN_IP", "").strip() or first_ipv4()
     uptime = 0
     try:
         uptime = int(float(Path("/proc/uptime").read_text().split()[0]))

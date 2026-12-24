@@ -125,12 +125,52 @@ print_json() {
         case "$wifi_clients" in (*[!0-9]*|'') wifi_clients=0 ;; esac
     fi
 
+    # Интерфейсы AP/STA по факту (iw dev): AP — первый с type AP, STA — первый managed
+    local wifi_ap_iface wifi_sta_iface wifi_ap_up
+    wifi_ap_iface=""; wifi_sta_iface=""; wifi_ap_up="false"
+    if command -v iw >/dev/null 2>&1; then
+        wifi_ap_iface="$(iw dev 2>/dev/null | awk '/Interface/{iface=$2} /type AP/{print iface; exit}')"
+        wifi_sta_iface="$(iw dev 2>/dev/null | awk '/Interface/{iface=$2} /type managed/{print iface; exit}')"
+    fi
+    if [ -n "$wifi_ap_iface" ] && [ "$(cat "/sys/class/net/$wifi_ap_iface/operstate" 2>/dev/null || echo down)" = "up" ]; then
+        wifi_ap_up="true"
+    fi
+
+    # Верхний уровень хранилища для карточки на панели (паритет с Debian-панелью):
+    # каталоги первыми, затем файлы с размерами; скрытые не показываем; лимит 24.
+    local storage_entries_json="[]" se_count=0 se_base se_path se_name se_size se_dir se_pass
+    se_base="$(pcr_storage_base)"
+    for se_pass in dir file; do
+        [ "$se_count" -lt 24 ] || break
+        for se_path in "$se_base"/*; do
+            [ -e "$se_path" ] || continue
+            [ "$se_count" -lt 24 ] || break
+            se_dir="false"; se_size=0
+            if [ -d "$se_path" ]; then
+                [ "$se_pass" = "dir" ] || continue
+                se_dir="true"
+            else
+                [ "$se_pass" = "file" ] || continue
+                se_size="$(stat -c %s "$se_path" 2>/dev/null || echo 0)"
+                case "$se_size" in (*[!0-9]*|'') se_size=0 ;; esac
+            fi
+            se_name="${se_path##*/}"
+            storage_entries_json="$(printf '%s' "$storage_entries_json" | jq -c --arg name "$se_name" --argjson dir "$se_dir" --argjson size "$se_size" '. + [{name:$name, dir:$dir, size_bytes:$size}]' 2>/dev/null || printf '%s' "$storage_entries_json")"
+            se_count=$((se_count + 1))
+        done
+    done
+
+    # Итоги трафика с загрузки системы (паритет с Debian-панелью; null без WAN)
+    local traffic_totals_json="null"
+    [ -n "$wan_dev" ] && traffic_totals_json="{\"rx_bytes\":$rx,\"tx_bytes\":$tx}"
+
     # Клиенты по DHCP-арендам: expiry mac ip hostname clientid
     local clients_json="[]"
     if [ -r /tmp/dhcp.leases ]; then
         local _exp mac cip chost _cid
         while read -r _exp mac cip chost _cid; do
             [ -n "${cip:-}" ] || continue
+            [ "${chost:-}" = "*" ] && chost=""
             clients_json="$(printf '%s' "$clients_json" | jq -c --arg mac "$mac" --arg ip "$cip" --arg host "${chost:-}" '. + [{mac:$mac,ip:$ip,hostname:$host}]' 2>/dev/null || printf '%s' "$clients_json")"
         done < /tmp/dhcp.leases
     fi
@@ -173,6 +213,10 @@ print_json() {
         --argjson rx_bytes "$rx" --argjson tx_bytes "$tx" \
         --arg ap_ssid "${AP_SSID:-}" --arg uplink_ssid "${UPLINK_SSID:-}" \
         --arg wifi_signal "$wifi_signal" --argjson wifi_clients "$wifi_clients" \
+        --arg wifi_ap_iface "$wifi_ap_iface" --arg wifi_sta_iface "$wifi_sta_iface" \
+        --argjson wifi_ap_up "$wifi_ap_up" \
+        --argjson storage_entries "$storage_entries_json" \
+        --argjson traffic_totals "$traffic_totals_json" \
         --argjson clients "$clients_json" \
         --argjson docker_containers "$docker_json" \
         --argjson vpn_enabled "$(bool_env ENABLE_VPN)" \
@@ -197,16 +241,16 @@ print_json() {
         --arg bi_date "$bi_date" --arg bi_tag "$bi_tag" \
         '{mode:$mode, lan_ip:$lan_ip, hostname:$hostname,
           storage:$storage, storage_mounted:$storage_mounted,
-          uptime_seconds:$uptime_seconds, storage_usage:$storage_usage,
+          uptime_seconds:$uptime_seconds, storage_usage:$storage_usage, storage_entries:$storage_entries,
           urls:{home_assistant:$ha_url, filebrowser:$fb_url},
           wan:{device:$wan_dev, ip:$wan_ip, rx_bytes:$rx_bytes, tx_bytes:$tx_bytes},
-          wifi:{ap_ssid:$ap_ssid, uplink_ssid:$uplink_ssid, signal_dbm:$wifi_signal, clients:$wifi_clients},
+          wifi:{ap_ssid:$ap_ssid, uplink_ssid:$uplink_ssid, signal_dbm:$wifi_signal, clients:$wifi_clients, ap_iface:$wifi_ap_iface, ap_up:$wifi_ap_up, sta_iface:$wifi_sta_iface},
           clients:$clients,
           services:{docker_containers:$docker_containers,
                     vpn:{enabled:$vpn_enabled, initialized:$vpn_initialized, peers:$vpn_peers, port:$vpn_port},
                     ddns:{enabled:$ddns_enabled, domain:$ddns_domain},
                     guest:{enabled:$guest_enabled, ssid:$guest_ssid},
-                    torrent:$torrent_enabled, dlna:$dlna_enabled, traffic_stats:$traffic_enabled, upnp:$upnp_enabled,
+                    torrent:$torrent_enabled, dlna:$dlna_enabled, traffic_stats:$traffic_enabled, upnp:$upnp_enabled, traffic_totals:$traffic_totals,
                     relay:{enabled:$relay_enabled, server:$relay_server, ha_remote_port:$relay_ha_port, panel_remote_port:$relay_panel_port}, cloudflare_tunnel:$cloudflare_enabled, tailscale:$tailscale_enabled},
           build:{openwrt:$bi_openwrt, git_commit:$bi_commit, date:$bi_date, tag:$bi_tag}}'
 }

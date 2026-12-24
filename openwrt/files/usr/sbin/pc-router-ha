@@ -17,10 +17,18 @@ case "$cmd" in
         echo "Конфиг: $ha_dir"
         echo "URL: http://${LAN_IP:-192.168.5.1}:8123"
         ;;
-    restart|start|stop)
-        docker "$cmd" homeassistant 2>/dev/null || docker restart homeassistant 2>/dev/null || \
-            /usr/libexec/pc-router/services.sh apply
-        echo "homeassistant: $cmd выполнено"
+    restart)
+        docker restart homeassistant 2>/dev/null || /usr/libexec/pc-router/services.sh apply
+        echo "homeassistant: restart выполнен"
+        ;;
+    start)
+        docker start homeassistant 2>/dev/null || /usr/libexec/pc-router/services.sh apply
+        echo "homeassistant: start выполнен"
+        ;;
+    stop)
+        # stop НЕ должен создавать/стартовать контейнер (старая схема при недоступном
+        # docker запускала services apply — то есть стартовала HA вместо остановки).
+        docker stop homeassistant 2>/dev/null || echo "homeassistant: контейнер не запущен или docker недоступен — останавливать нечего"
         ;;
     logs)
         docker logs -f --tail "${2:-200}" homeassistant
@@ -37,9 +45,11 @@ case "$cmd" in
         tmp="/tmp/pc-router-backup.$$"
         mkdir -p "$tmp/homeassistant" "$tmp/etc-pc-router"
         cp -a "$ha_dir/." "$tmp/homeassistant/" 2>/dev/null || true
-        [ -f "$base/filebrowser/data/filebrowser.db" ] && cp -a "$base/filebrowser/data/filebrowser.db" "$tmp/filebrowser.db" 2>/dev/null || true
+        [ -f "$PCR_FALLBACK_STORAGE/filebrowser-data/filebrowser.db" ] && cp -a "$PCR_FALLBACK_STORAGE/filebrowser-data/filebrowser.db" "$tmp/filebrowser.db" 2>/dev/null || true
+        [ ! -f "$tmp/filebrowser.db" ] && [ -f "$base/filebrowser/data/filebrowser.db" ] && cp -a "$base/filebrowser/data/filebrowser.db" "$tmp/filebrowser.db" 2>/dev/null || true
         cp -a /etc/pc-router/pc-router.env /etc/pc-router/secrets.env "$tmp/etc-pc-router/" 2>/dev/null || true
-        (cd "$tmp" && tar czf "$out" .)
+        (cd "$tmp" && tar czf "$out" .) || { echo "ОШИБКА: не удалось создать архив бэкапа" >&2; rm -rf "$tmp"; exit 1; }
+        [ -s "$out" ] || { echo "ОШИБКА: архив бэкапа пустой" >&2; rm -rf "$tmp"; exit 1; }
         chmod 600 "$out" 2>/dev/null || true
         rm -rf "$tmp"
         sz="$(ls -lh "$out" 2>/dev/null | awk '{print $5}')"
@@ -59,6 +69,12 @@ case "$cmd" in
             cp -a "$tmp/homeassistant/." "$ha_dir/" || { echo "Ошибка копирования конфигурации" >&2; exit 1; }
         else
             echo "В архиве нет папки homeassistant/ — прерываюсь" >&2; exit 1
+        fi
+        # БД File Browser восстанавливаем туда же, откуда берёт бэкап
+        if [ -f "$tmp/filebrowser.db" ]; then
+            docker stop filebrowser >/dev/null 2>&1 || true
+            mkdir -p "$PCR_FALLBACK_STORAGE/filebrowser-data"
+            cp -a "$tmp/filebrowser.db" "$PCR_FALLBACK_STORAGE/filebrowser-data/filebrowser.db" 2>/dev/null || true
         fi
         rm -rf "$tmp"
         /usr/libexec/pc-router/services.sh apply || true

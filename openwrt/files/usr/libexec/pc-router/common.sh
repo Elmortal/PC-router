@@ -83,6 +83,7 @@ pcr_ensure_dirs() {
     base="$(pcr_storage_base)"
     mkdir -p "$base/homeassistant/config" \
              "$base/filebrowser/data" \
+             "$PCR_FALLBACK_STORAGE/filebrowser-data" \
              "$base/zigbee2mqtt/data" \
              "$base/zigbee2mqtt/mqtt/data" \
              "$base/shared" \

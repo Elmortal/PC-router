@@ -125,25 +125,47 @@ start_homeassistant() {
 }
 
 start_filebrowser() {
-    local base
+    local base fb_db_dir suffix
     base="$(pcr_storage_base)"
-    mkdir -p "$base/filebrowser/data"
+    # БД File Browser — НЕ на внешнем диске, а во внутреннем каталоге:
+    # образ работает пользователем uid1000 (USER user), а на exFAT/NTFS
+    # sqlite и права не работают. Контейнер запускаем от root (--user 0:0),
+    # чтобы гарантированно писать в корень хранилища любого владельца.
+    fb_db_dir="$PCR_FALLBACK_STORAGE/filebrowser-data"
+    mkdir -p "$fb_db_dir" "$base/filebrowser/data"
+    if [ ! -f "$fb_db_dir/filebrowser.db" ]; then
+        for suffix in "" "-wal" "-shm"; do
+            if [ -f "$base/filebrowser/data/filebrowser.db$suffix" ]; then
+                cp -a "$base/filebrowser/data/filebrowser.db$suffix" "$fb_db_dir/filebrowser.db$suffix" 2>/dev/null || true
+            fi
+        done
+        [ -f "$fb_db_dir/filebrowser.db" ] && pcr_log "File Browser: БД мигрирована в $fb_db_dir"
+    fi
+    # Контейнер, созданный старой схемой (БД внутри хранилища), пересоздаём.
+    if [ -n "$(pcr_container_state filebrowser)" ]; then
+        if ! docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' filebrowser 2>/dev/null | grep -qx 'FB_DATABASE=/database/filebrowser.db'; then
+            pcr_log "File Browser: пересоздаю контейнер с БД в $fb_db_dir (старая схема)"
+            docker rm -f filebrowser >/dev/null 2>&1 || true
+        fi
+    fi
     pull_if_missing "$PCR_FILEBROWSER_IMAGE" "$UPDATE_FLAG"
     if [ -z "$(pcr_container_state filebrowser)" ]; then
-        pcr_log "File Browser: создаю контейнер (порт 8082, корень=$base)..."
+        pcr_log "File Browser: создаю контейнер (порт 8082, корень=$base, БД=$fb_db_dir)..."
         docker run -d \
             --name filebrowser \
             --restart unless-stopped \
+            --user 0:0 \
             -p 8082:80 \
-            -e "FB_DATABASE=/srv/filebrowser/data/filebrowser.db" \
+            -e "FB_DATABASE=/database/filebrowser.db" \
             -v "$base:/srv" \
+            -v "$fb_db_dir:/database" \
             "$PCR_FILEBROWSER_IMAGE" || pcr_log "ОШИБКА: docker run filebrowser не удался"
         # Небольшая пауза, чтобы БД успела создаться, затем пробуем задать админа
         # из secrets (лучшее усилие: если пользователь уже есть — пропускаем).
         sleep 3
         if [ -n "${FILEBROWSER_ADMIN_USER:-}" ] && [ -n "${FILEBROWSER_ADMIN_PASSWORD:-}" ] \
            && pcr_container_state filebrowser >/dev/null 2>&1; then
-            docker exec filebrowser filebrowser --database /srv/filebrowser/data/filebrowser.db \
+            docker exec filebrowser filebrowser --database /database/filebrowser.db \
                 users add "$FILEBROWSER_ADMIN_USER" "$FILEBROWSER_ADMIN_PASSWORD" --perm.admin 2>/dev/null \
                 || pcr_log "File Browser: готовый админ из secrets не применён (возможно, уже задан или БД занята) — создайте пользователя в веб-интерфейсе :8082"
         fi

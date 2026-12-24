@@ -31,12 +31,19 @@ services:
     image: filebrowser/filebrowser:latest
     container_name: filebrowser
     restart: unless-stopped
+    # От root: образ по умолчанию работает uid1000 и не может писать в
+    # хранилище, созданное root'ом/чужим пользователем. БД — в именованном
+    # томе fb-data (локальная ФС), а НЕ на внешнем диске: на exFAT/NTFS
+    # sqlite не работает. Старую БД из $STORAGE_PATH/filebrowser/data/*.db
+    # можно скопировать в том: docker cp в контейнер на /database/.
+    user: "0:0"
     ports:
       - "8082:80"
     environment:
-      - FB_DATABASE=/srv/filebrowser/data/filebrowser.db
+      - FB_DATABASE=/database/filebrowser.db
     volumes:
       - ${STORAGE_PATH:-/mnt/storage}:/srv
+      - fb-data:/database
 
   # ── Профиль smart-home: MQTT-брокер + Zigbee2MQTT ──────────────────────────
   mosquitto:
@@ -82,3 +89,6 @@ services:
       - ${STORAGE_PATH:-/mnt/storage}/mariadb/data:/var/lib/mysql
     ports:
       - "3306:3306"
+
+volumes:
+  fb-data:
