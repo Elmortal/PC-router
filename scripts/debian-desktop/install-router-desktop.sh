@@ -135,10 +135,18 @@ for n in /sys/class/net/enp* /sys/class/net/eno* /sys/class/net/ens* /sys/class/
     [ "$b" != "$UPLINK_IF" ] && LAN_IF="$b" && break
 done
 [ -n "$LAN_IF" ] || LAN_IF="$UPLINK_IF"
-# STA-интерфейс: на Ubuntu WiFi — wl* (wlo1/wlp0s20f3), а не wlan0.
-if [ ! -e "/sys/class/net/$STA_IFACE" ]; then
-    for n in /sys/class/net/wl*; do
-        [ -e "$n" ] && { STA_IFACE="$(basename "$n")"; break; }
+# STA-интерфейс: физический WiFi на Ubuntu — wlo*/wlp* (не wlan0 и НЕ виртуальный
+# AP wlanap0, который создают прошлые запуски установщика: он тоже попадает под wl*).
+if [ "$STA_IFACE" = "$AP_IFACE" ] || [ ! -e "/sys/class/net/$STA_IFACE" ]; then
+    for pat in 'wlo*' 'wlp*' 'wl*'; do
+        for n in /sys/class/net/$pat; do
+            [ -e "$n" ] || continue
+            b="$(basename "$n")"
+            [ "$b" = "$AP_IFACE" ] && continue
+            case "$b" in *ap[0-9]*) continue ;; esac
+            STA_IFACE="$b"
+            break 2
+        done
     done
 fi
 log "[3/9] Интерфейсы: uplink=$UPLINK_IF (шлюз $UPSTREAM_GW), LAN=$LAN_IF, STA=$STA_IFACE, AP=$AP_IFACE"
@@ -264,14 +272,16 @@ unmanaged-devices=interface-name:$AP_IFACE;interface-name:$LAN_IF
 EOF
 if [ -n "$UPLINK_SSID" ]; then
     if [ -n "$UPLINK_PASSWORD" ]; then
-        run nmcli connection delete pc-router-uplink
+        run nmcli connection delete pc-router-uplink || true
         run nmcli connection add type wifi con-name pc-router-uplink ifname "$STA_IFACE" ssid "$UPLINK_SSID" \
-            wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$UPLINK_PASSWORD"
+            wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$UPLINK_PASSWORD" \
+            || log "ВНИМАНИЕ: не удалось создать NM-подключение pc-router-uplink для STA=$STA_IFACE — подключение к главной WiFi можно сделать вручную в KDE (менеджер сетей)"
     else
-        run nmcli connection delete pc-router-uplink
-        run nmcli connection add type wifi con-name pc-router-uplink ifname "$STA_IFACE" ssid "$UPLINK_SSID"
+        run nmcli connection delete pc-router-uplink || true
+        run nmcli connection add type wifi con-name pc-router-uplink ifname "$STA_IFACE" ssid "$UPLINK_SSID" \
+            || log "ВНИМАНИЕ: не удалось создать NM-подключение pc-router-uplink для STA=$STA_IFACE — подключение к главной WiFi можно сделать вручную в KDE (менеджер сетей)"
     fi
-    run nmcli connection modify pc-router-uplink ipv4.method auto wifi.powersave 2 connection.autoconnect yes
+    run nmcli connection modify pc-router-uplink ipv4.method auto wifi.powersave 2 connection.autoconnect yes || true
 fi
 
 # ── 6. Контейнеры HA/FileBrowser + Samba (существующий установщик) ───────────

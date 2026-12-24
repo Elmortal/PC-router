@@ -664,7 +664,8 @@ class TestDebianDesktopProfile(unittest.TestCase):
                        "hostapd", "dnsmasq", "nftables", "pc-router-vpn init",
                        "install-debian-services.sh", "--dry-run",
                        "unmask hostapd", "DESKTOP_PASSWORD", "chpasswd",
-                       "/sys/class/net/enp", "/sys/class/net/wl"):
+                       "/sys/class/net/enp", "'wlo*'",
+                       "nmcli connection delete pc-router-uplink || true"):
             self.assertIn(needle, text)
         self.assertIn("DESKTOP.md", (ROOT / "README.md").read_text())
 

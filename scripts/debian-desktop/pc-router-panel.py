@@ -24,8 +24,14 @@ from pathlib import Path
 STORAGE = os.environ.get("STORAGE_MOUNT", "/mnt/storage")
 WG_CONF = os.environ.get("PCR_WG_CONF_FILE", "/etc/wireguard/wg0.conf")
 def _detect_sta():
-    for p in sorted(Path("/sys/class/net").glob("wl*")):
-        return p.name
+    names = [p.name for p in sorted(Path("/sys/class/net").glob("wl*"))]
+    for pref in ("wlo", "wlp"):
+        for n in names:
+            if n.startswith(pref):
+                return n
+    for n in names:
+        if not re.search(r"ap\d", n):  # пропускаем виртуальный AP вида wlanap0
+            return n
     return "wlan0"
 
 
