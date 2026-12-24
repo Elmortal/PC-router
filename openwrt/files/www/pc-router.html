@@ -127,8 +127,8 @@
     <div class="tile"><span class="nm">Home Assistant</span><span class="hint">умный дом</span><a class="go" id="link-ha" href="#" target="_blank" rel="noopener">открыть →</a></div>
     <div class="tile"><span class="nm">Файлы (File Browser)</span><span class="hint">диск через веб</span><a class="go" id="link-files" href="#" target="_blank" rel="noopener">открыть →</a></div>
     <div class="tile" id="tile-torrent" style="display:none"><span class="nm">Торренты</span><span class="hint">Transmission</span><a class="go" id="link-torrent" href="#" target="_blank" rel="noopener">открыть →</a></div>
-    <div class="tile"><span class="nm">WiFi настройки</span><span class="hint">LuCI</span><a class="go" href="/cgi-bin/luci/admin/network/wireless">открыть →</a></div>
-    <div class="tile"><span class="nm">Статистика трафика</span><span class="hint">LuCI → Status</span><a class="go" href="/cgi-bin/luci/admin/status">открыть →</a></div>
+    <div class="tile" id="tile-wifi-settings"><span class="nm">WiFi настройки</span><span class="hint">LuCI</span><a class="go" href="/cgi-bin/luci/admin/network/wireless">открыть →</a></div>
+    <div class="tile" id="tile-traffic-quick"><span class="nm">Статистика трафика</span><span class="hint">LuCI → Status</span><a class="go" href="/cgi-bin/luci/admin/status">открыть →</a></div>
   </div>
 </div>
 
@@ -153,6 +153,12 @@
     if(bps < 1024) return bps.toFixed(0) + ' Б/с';
     if(bps < 1024*1024) return (bps/1024).toFixed(1) + ' КБ/с';
     return (bps/1024/1024).toFixed(2) + ' МБ/с';
+  }
+  function fmtBytes(n){
+    n = +n || 0;
+    var u = ['Б','КБ','МБ','ГБ','ТБ']; var i = 0;
+    while(n >= 1024 && i < u.length-1){ n /= 1024; i++; }
+    return (i ? n.toFixed(1) : Math.round(n)) + ' ' + u[i];
   }
   function fmtUptime(sec){
     sec = parseInt(sec||0,10); if(!isFinite(sec)) return '—';
@@ -257,7 +263,13 @@
     tile(list, 'Файловый менеджер', has('filebrowser') ? 'ok' : 'unk', has('filebrowser') ? 'работает' : 'порт 8082', 'http://'+host+':8082');
     tile(list, 'Samba / сетевой диск', 'ok', '\\\\' + host + '\\storage', null);
     if(svc.torrent) tile(list, 'Торренты (Transmission)', 'ok', 'только из LAN/VPN', 'http://'+host+':9091');
-    if(svc.traffic_stats) tile(list, 'Статистика трафика', 'ok', 'nlbwmon в LuCI', '/cgi-bin/luci/admin/status');
+    if(svc.traffic_stats){
+      var tt = svc.traffic_totals || null;
+      var ttxt = tt ? ('↓ ' + fmtBytes(tt.rx_bytes) + ' · ↑ ' + fmtBytes(tt.tx_bytes) + ' с загрузки системы') : 'nlbwmon в LuCI';
+      tile(list, 'Статистика трафика', 'ok', ttxt, (s.mode === 'debian' ? null : '/cgi-bin/luci/admin/status'));
+    }
+    var tws = $('tile-wifi-settings'); if(tws) tws.style.display = (s.mode === 'debian') ? 'none' : '';
+    var ttq = $('tile-traffic-quick'); if(ttq) ttq.style.display = (s.mode === 'debian') ? 'none' : '';
     if(svc.upnp) tile(list, 'UPnP', 'ok', 'для игр и приложений в LAN', null);
     if(svc.relay && svc.relay.enabled) tile(list, 'Релей frp (KeenDNS-аналог)', 'ok', (svc.relay.server||'') + ' · HA :' + (svc.relay.ha_remote_port||'') + ' · панель :' + (svc.relay.panel_remote_port||''), null);
     if(svc.cloudflare_tunnel) tile(list, 'Cloudflare Tunnel', 'ok', 'домен из Zero Trust → HA/панель (без VPS)', null);

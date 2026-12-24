@@ -794,5 +794,50 @@ class TestTryUbuntuGuide(unittest.TestCase):
         self.assertIn("TRY_UBUNTU.md", (ROOT / "docs/DESKTOP.md").read_text())
 
 
+
+class TestDebianPanelTrafficAndTiles(unittest.TestCase):
+    def _load_panel(self):
+        import importlib.util as _iu
+        panel = ROOT / "scripts/debian-desktop/pc-router-panel.py"
+        spec = _iu.spec_from_file_location("pc_panel2", panel)
+        mod = _iu.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def test_traffic_fields_present(self):
+        mod = self._load_panel()
+        s = mod.build_status()
+        svc = s["services"]
+        self.assertIn("traffic_stats", svc)
+        self.assertIn("traffic_totals", svc)
+        tt = svc["traffic_totals"]
+        if s["wan"].get("device"):
+            self.assertIsInstance(tt["rx_bytes"], int)
+            self.assertIsInstance(tt["tx_bytes"], int)
+            self.assertTrue(svc["traffic_stats"] or tt["rx_bytes"] == 0)
+        self.assertIn("Трафик с загрузки", mod.status_text(s))
+
+    def test_port_open_helper(self):
+        import socket as _s
+        mod = self._load_panel()
+        srv = _s.socket()
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        try:
+            self.assertTrue(mod.port_open(port, timeout=1))
+        finally:
+            srv.close()
+        self.assertFalse(mod.port_open(port, timeout=0.3))
+
+    def test_dashboard_hides_luci_tiles_on_debian(self):
+        html = (ROOT / "openwrt/files/www/pc-router.html").read_text()
+        self.assertIn('id="tile-wifi-settings"', html)
+        self.assertIn('id="tile-traffic-quick"', html)
+        self.assertIn("s.mode === 'debian'", html)
+        self.assertIn("function fmtBytes", html)
+        self.assertIn("traffic_totals", html)
+
+
 if __name__ == "__main__":
     unittest.main()

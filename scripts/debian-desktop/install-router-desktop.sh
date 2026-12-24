@@ -286,7 +286,8 @@ fi
 
 # ── 6. Контейнеры HA/FileBrowser + Samba (существующий установщик) ───────────
 log "[6/9] Контейнеры и Samba (scripts/install-debian-services.sh)"
-run bash "$ROOT_DIR/scripts/install-debian-services.sh" --storage "$STORAGE_PATH" --timezone "$TIME_ZONE"
+run bash "$ROOT_DIR/scripts/install-debian-services.sh" --storage "$STORAGE_PATH" --timezone "$TIME_ZONE" \
+    || log "ВНИМАНИЕ: шаг контейнеров (HA/FileBrowser) не завершился — проверьте сеть/docker и повторите: sudo bash scripts/install-debian-services.sh --storage $STORAGE_PATH --timezone $TIME_ZONE"
 
 # ── 7. WireGuard (pc-router-vpn, файловый бэкенд) ────────────────────────────
 log "[7/9] WireGuard сервер"

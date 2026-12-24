@@ -36,7 +36,17 @@ def _detect_sta():
 
 
 STA_IFACE = os.environ.get("STA_IFACE") or _detect_sta()
-AP_IFACE = os.environ.get("AP_IFACE", "wlanap0")
+def _detect_ap():
+    env = os.environ.get("AP_IFACE", "")
+    if env and Path(f"/sys/class/net/{env}").exists():
+        return env
+    for p in sorted(Path("/sys/class/net").glob("wl*")):
+        if re.search(r"ap\d", p.name):  # виртуальный AP, созданный lan-up скриптом
+            return p.name
+    return env or "wlanap0"
+
+
+AP_IFACE = _detect_ap()
 
 
 def run_cmd(args, timeout=5):
@@ -130,9 +140,24 @@ def dhcp_clients():
     return out
 
 
+def port_open(port, host="127.0.0.1", timeout=0.4):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
 def docker_containers():
     out = run_cmd(["docker", "ps", "--format", "{{.Names}}"], timeout=8)
-    return [ln.strip() for ln in out.splitlines() if ln.strip()]
+    names = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    # docker ps может быть недоступен/пуст из контекста панели — дополняем пробой портов:
+    # плитка «работает» важнее точного источника списка.
+    if "homeassistant" not in names and port_open(8123):
+        names.append("homeassistant")
+    if "filebrowser" not in names and port_open(8082):
+        names.append("filebrowser")
+    return names
 
 
 def vpn_info():
@@ -179,6 +204,10 @@ def build_status():
         pass
     mounted, usage = storage_info()
     containers = docker_containers()
+    wan = wan_info()
+    traffic_totals = None
+    if wan.get("device"):
+        traffic_totals = {"rx_bytes": wan["rx_bytes"], "tx_bytes": wan["tx_bytes"]}
     return {
         "mode": "debian",
         "lan_ip": lan_ip,
@@ -188,7 +217,7 @@ def build_status():
         "uptime_seconds": uptime,
         "storage_usage": usage,
         "urls": {"home_assistant": f"http://{lan_ip}:8123", "filebrowser": f"http://{lan_ip}:8082"},
-        "wan": wan_info(),
+        "wan": wan,
         "wifi": wifi_info(),
         "clients": dhcp_clients(),
         "services": {
@@ -198,7 +227,8 @@ def build_status():
             "guest": {"enabled": False, "ssid": ""},
             "torrent": "transmission" in containers,
             "dlna": False,
-            "traffic_stats": False,
+            "traffic_stats": traffic_totals is not None and bool(traffic_totals["rx_bytes"] or traffic_totals["tx_bytes"]),
+            "traffic_totals": traffic_totals,
             "upnp": False,
             "relay": {"enabled": False, "server": "", "ha_remote_port": "", "panel_remote_port": ""},
             "cloudflare_tunnel": Path(os.environ.get("PCR_CF_TOKEN_FILE", "/etc/cloudflared/token")).is_file()
@@ -214,6 +244,7 @@ def status_text(s):
         "PC-router (Debian-профиль) — статус",
         f"LAN IP: {s['lan_ip']}  Хост: {s['hostname']}",
         f"WAN: {s['wan']['device']} {s['wan']['ip']}  rx={s['wan']['rx_bytes']} tx={s['wan']['tx_bytes']}",
+        f"Трафик с загрузки системы: ↓{s['wan']['rx_bytes']} Б ↑{s['wan']['tx_bytes']} Б",
         f"WiFi AP: {s['wifi']['ap_ssid'] or '—'}  клиентов: {s['wifi']['clients']}",
         f"DHCP-устройств: {len(s['clients'])}",
         f"Docker: {', '.join(s['services']['docker_containers']) or '—'}",
