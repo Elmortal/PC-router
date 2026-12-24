@@ -201,6 +201,35 @@ sudo ./install.sh write --image out/pc-router-openwrt-24.10.6-x86-64-generic-com
 
 ---
 
+## Панель в стиле Keenetic и удалённый доступ из любой точки мира
+
+`http://<LAN_IP>/pc-router.html` — графическая панель роутера: статус интернета,
+живой график скорости ↑/↓ (опрос каждые 5 секунд), список устройств в сети,
+SERVICES-карточки, состояние хранилища и версии. Рядом — классический LuCI
+для глубоких настроек; Keenetic-возможности (гостевая WiFi, торрент-клиент,
+статистика трафика, UPnP, DLNA) включаются флагами в `config.env`
+(`ENABLE_GUEST_WIFI`, `ENABLE_TORRENT`, `ENABLE_TRAFFIC_STATS`, `ENABLE_UPNP`).
+
+**Свой удалённый доступ (без облака):** WireGuard VPN-сервер включён по
+умолчанию (`ENABLE_VPN=1`, ключ создаётся на устройстве при первом запуске),
+плюс DDNS (DuckDNS) для стабильного адреса при динамическом IP провайдера.
+
+```sh
+# На самом роутере по SSH:
+pc-router-vpn status                 # состояние VPN, число клиентов
+pc-router-vpn add-client phone       # клиент телефона: конфиг + QR для приложения WireGuard
+pc-router-vpn add-client laptop --full-tunnel   # весь трафик через дом
+pc-router-vpn list-clients
+```
+
+Осталось на главном роутере пробросить **UDP 51820** на этот PC-router
+(и зарезервировать его IP) — и Home Assistant, файлы и панель доступны из
+любой точки мира, где есть интернет, только через ваш VPN. Полная
+инструкция, таблица соответствий Keenetic → PC-router и предупреждение про
+CGNAT у провайдера: [docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md).
+
+---
+
 ## Обновление и бэкапы
 
 ```bash

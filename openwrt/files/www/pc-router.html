@@ -5,62 +5,313 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PC-router — панель управления</title>
 <style>
-  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f1419;color:#dbe4ee;margin:0;padding:20px}
-  h1{font-size:22px;margin:0 0 4px}
-  .sub{color:#8fa3b8;margin-bottom:18px}
-  .grid{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:18px}
-  .card{background:#1a222d;border:1px solid #2b3948;border-radius:10px;padding:16px;min-width:210px;flex:1}
-  .card a{color:#6cb3ff;text-decoration:none;font-weight:600;font-size:17px}
-  .card a:hover{text-decoration:underline}
-  .card p{color:#8fa3b8;font-size:13px;margin:6px 0 0}
-  pre{background:#0b0f14;border:1px solid #2b3948;border-radius:10px;padding:14px;overflow:auto;font-size:13px;white-space:pre-wrap}
-  button{background:#21835f;border:0;color:#fff;border-radius:6px;padding:8px 14px;cursor:pointer}
+  :root{--bg:#0d1117;--card:#161c26;--card2:#1b2331;--line:#28344a;--txt:#e6edf5;--mut:#8ea0b5;--grn:#2fbf71;--red:#ef5350;--blu:#4da3ff;--org:#ffa726}
+  *{box-sizing:border-box}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:radial-gradient(1200px 600px at 20% -10%,#16263d 0,var(--bg) 55%);color:var(--txt);margin:0;padding:18px;max-width:1180px;margin-inline:auto}
+  header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:16px}
+  .logo{width:44px;height:44px;border-radius:50%;background:conic-gradient(from 210deg,#2fbf71,#4da3ff,#2fbf71);display:flex;align-items:center;justify-content:center;font-weight:800;color:#08130d;font-size:15px;box-shadow:0 0 0 3px #0d1117,0 0 18px #2fbf7155}
+  h1{font-size:24px;margin:0}
+  .sub{color:var(--mut);font-size:13px;margin-top:2px}
+  .chips{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
+  .chip{background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:12px;color:var(--mut)}
+  .chip b{color:var(--txt);font-weight:600}
+  .strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin-bottom:14px}
+  .card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:14px;padding:16px}
+  .card h2{font-size:13px;color:var(--mut);margin:0 0 10px;font-weight:600;text-transform:uppercase;letter-spacing:.06em}
+  .big{font-size:20px;font-weight:700}
+  .small{color:var(--mut);font-size:12.5px;margin-top:4px;line-height:1.45}
+  .dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:1px}
+  .ok{background:var(--grn);box-shadow:0 0 8px #2fbf7199}.bad{background:var(--red);box-shadow:0 0 8px #ef535099}.unk{background:#5b6b82}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px;margin-bottom:14px}
+  a{color:var(--blu);text-decoration:none}a:hover{text-decoration:underline}
+  .tile{display:flex;align-items:center;gap:10px;padding:9px 0;border-bottom:1px solid #222d40}
+  .tile:last-child{border-bottom:0}
+  .tile .nm{font-weight:600;min-width:150px}
+  .tile .hint{color:var(--mut);font-size:12.5px}
+  .tile .go{margin-left:auto;font-size:13px;white-space:nowrap}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th{color:var(--mut);text-align:left;font-weight:600;padding:4px 6px;border-bottom:1px solid var(--line)}
+  td{padding:6px;border-bottom:1px solid #222d40;word-break:break-all}
+  .bar{height:10px;background:#0b0f14;border:1px solid var(--line);border-radius:6px;overflow:hidden;margin:8px 0 4px}
+  .bar>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2fbf71,#4da3ff);transition:width .6s}
+  button{background:#21835f;border:0;color:#fff;border-radius:8px;padding:9px 16px;cursor:pointer;font-size:14px}
+  button:hover{background:#27a173}
+  #spark{width:100%;height:52px;display:block;margin-top:8px}
+  code{background:#0b0f14;border:1px solid var(--line);border-radius:6px;padding:1px 6px;font-size:12px}
+  .err{display:none;background:#3a1717;border:1px solid #7a2b2b;color:#ffb9b9;border-radius:10px;padding:12px;margin-bottom:12px;font-size:13px}
+  footer{color:var(--mut);font-size:12px;margin-top:6px;line-height:1.5}
 </style>
 </head>
 <body>
-  <h1>PC-router</h1>
-  <div class="sub">OpenWrt-роутер: WiFi + Ethernet, внешнее хранилище, Home Assistant</div>
+<header>
+  <div class="logo">PC</div>
+  <div>
+    <h1>PC-router</h1>
+    <div class="sub">Панель роутера (стиль Keenetic): интернет · устройства · сервисы · умный дом</div>
+  </div>
+  <div class="chips">
+    <span class="chip">Версия: <b id="chip-version">…</b></span>
+    <span class="chip">Работает: <b id="chip-uptime">…</b></span>
+    <span class="chip">Хост: <b id="chip-host">…</b></span>
+  </div>
+</header>
 
-  <div class="grid">
-    <div class="card">
-      <a id="link-luci" href="/">LuCI (OpenWrt)</a>
-      <p>Сеть, WiFi, firewall, пакеты, выполнить команду</p>
-    </div>
-    <div class="card">
-      <a id="link-ha" href="#" target="_blank" rel="noopener">Home Assistant</a>
-      <p>Умный дом. Первый вход создаёт аккаунт администратора</p>
-    </div>
-    <div class="card">
-      <a id="link-files" href="#" target="_blank" rel="noopener">Файлы (File Browser)</a>
-      <p>Управление внешним диском через веб, порт 8082</p>
-    </div>
-    <div class="card">
-      <span style="font-weight:600;color:#6cb3ff">Samba-шаринг</span>
-      <p id="smb-path">\\ … \storage — сетевой диск с этого ПК</p>
-    </div>
+<div class="err" id="err-box"></div>
+
+<div class="strip">
+  <div class="card">
+    <h2>Интернет</h2>
+    <div class="big"><span class="dot unk" id="dot-inet"></span><span id="st-inet">…</span></div>
+    <div class="small" id="st-wanip">WAN IP: …</div>
+    <div class="small" id="st-uplink">Аплинк: …</div>
+  </div>
+  <div class="card">
+    <h2>Скорость сейчас</h2>
+    <div class="big">↓ <span id="st-down" style="color:var(--grn)">—</span> · ↑ <span id="st-up" style="color:var(--org)">—</span></div>
+    <canvas id="spark" width="480" height="52"></canvas>
+    <div class="small">приём · отдача по WAN-интерфейсу, опрос каждые 5 сек</div>
+  </div>
+  <div class="card">
+    <h2>Устройства</h2>
+    <div class="big" id="st-clients">…</div>
+    <div class="small" id="st-clients-hint">по DHCP-арендам</div>
+  </div>
+  <div class="card">
+    <h2>Моя WiFi-сеть</h2>
+    <div class="big" id="st-ssid">…</div>
+    <div class="small" id="st-guest">гостевая сеть: …</div>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card">
+    <h2>Устройства в сети</h2>
+    <table><thead><tr><th>Имя</th><th>IP</th><th>MAC</th></tr></thead><tbody id="clients-body"></tbody></table>
+    <div class="small" id="clients-empty" style="display:none">Пока нет активных DHCP-устройств. Устройства появятся после подключения к WiFi PC-Router.</div>
   </div>
 
-  <p><button id="btn-refresh" type="button">Обновить статус</button></p>
-  <pre id="status">Загрузка статуса…</pre>
+  <div class="card">
+    <h2>Сервисы</h2>
+    <div id="svc-list"></div>
+  </div>
+
+  <div class="card">
+    <h2>Удалённый доступ (VPN + DDNS)</h2>
+    <div id="vpn-block" class="small" style="font-size:13px;color:var(--txt)">…</div>
+    <div id="ddns-block" class="small" style="margin-top:8px">…</div>
+    <div class="small" style="margin-top:10px">Доступ из интернета — только через WireGuard: <code>pc-router-vpn add-client PHONE</code> (SSH). Не пробрасывайте панель и Home Assistant напрямую в интернет.</div>
+  </div>
+
+  <div class="card">
+    <h2>Хранилище</h2>
+    <div class="big" id="st-storage">…</div>
+    <div class="bar"><i id="storage-bar-fill"></i></div>
+    <div class="small" id="storage-text">…</div>
+    <div class="small">Samba: <span id="smb-path">…</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Система</h2>
+    <div class="small" style="font-size:13px;color:var(--txt)" id="sys-info">…</div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <button id="btn-refresh" type="button">Обновить статус</button>
+      <a href="/" style="align-self:center">LuCI — все настройки</a>
+      <a href="/cgi-bin/luci/admin/system/reboot" style="align-self:center">Перезагрузка</a>
+      <a href="/cgi-bin/luci/admin/system/flash" style="align-self:center">Обновление ПО</a>
+    </div>
+    <div class="small" style="margin-top:10px">Обновление с GitHub одной командой (SSH): <code>pc-router-update --system</code></div>
+  </div>
+
+  <div class="card">
+    <h2>Быстрые ссылки</h2>
+    <div class="tile"><span class="nm">Home Assistant</span><span class="hint">умный дом</span><a class="go" id="link-ha" href="#" target="_blank" rel="noopener">открыть →</a></div>
+    <div class="tile"><span class="nm">Файлы (File Browser)</span><span class="hint">диск через веб</span><a class="go" id="link-files" href="#" target="_blank" rel="noopener">открыть →</a></div>
+    <div class="tile" id="tile-torrent" style="display:none"><span class="nm">Торренты</span><span class="hint">Transmission</span><a class="go" id="link-torrent" href="#" target="_blank" rel="noopener">открыть →</a></div>
+    <div class="tile"><span class="nm">WiFi настройки</span><span class="hint">LuCI</span><a class="go" href="/cgi-bin/luci/admin/network/wireless">открыть →</a></div>
+    <div class="tile"><span class="nm">Статистика трафика</span><span class="hint">LuCI → Status</span><a class="go" href="/cgi-bin/luci/admin/status">открыть →</a></div>
+  </div>
+</div>
+
+<footer>
+  Панель читает статус локально на роутере (<code>/cgi-bin/pc-router-status.cgi?--json</code>) и не ходит в интернет.
+  Полные настройки — в LuCI. Документация по удалённому доступу — <code>docs/REMOTE_ACCESS.md</code> в репозитории.
+</footer>
 
 <script>
 (function(){
+  "use strict";
   var host = window.location.hostname;
-  function setLink(id, url){ var el=document.getElementById(id); if(el) el.href=url; }
+  function $(id){ return document.getElementById(id); }
+  function setLink(id,url){ var el=$(id); if(el) el.href=url; }
   setLink('link-ha', 'http://' + host + ':8123');
   setLink('link-files', 'http://' + host + ':8082');
-  document.getElementById('smb-path').textContent = '\\\\' + host + '\\storage';
+  setLink('link-torrent', 'http://' + host + ':9091');
+  $('smb-path').textContent = '\\\\' + host + '\\storage';
+
+  function fmtSpeed(bps){
+    if(!isFinite(bps) || bps < 0) return '—';
+    if(bps < 1024) return bps.toFixed(0) + ' Б/с';
+    if(bps < 1024*1024) return (bps/1024).toFixed(1) + ' КБ/с';
+    return (bps/1024/1024).toFixed(2) + ' МБ/с';
+  }
+  function fmtUptime(sec){
+    sec = parseInt(sec||0,10); if(!isFinite(sec)) return '—';
+    var d = Math.floor(sec/86400), h = Math.floor(sec%86400/3600), m = Math.floor(sec%3600/60);
+    return (d>0 ? d+' дн ' : '') + h+' ч '+m+' мин';
+  }
+  function dot(state){ return state==='ok' ? 'dot ok' : state==='bad' ? 'dot bad' : 'dot unk'; }
+
+  var prev = null, prevT = 0, histDown = [], histUp = [], HIST_MAX = 60;
+  function drawSpark(){
+    var cv = $('spark'); if(!cv || !cv.getContext) return;
+    var ctx = cv.getContext('2d'), W = cv.width, H = cv.height;
+    ctx.clearRect(0,0,W,H);
+    if(histDown.length < 2) return;
+    var max = 1;
+    histDown.concat(histUp).forEach(function(v){ if(v>max) max=v; });
+    function line(arr,color){
+      ctx.beginPath(); ctx.strokeStyle = color; ctx.lineWidth = 2;
+      arr.forEach(function(v,i){
+        var x = W - (arr.length-1-i) * (W/(HIST_MAX-1));
+        var y = H - 3 - (v/max)*(H-8);
+        if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+      });
+      ctx.stroke();
+    }
+    line(histUp,'#ffa726'); line(histDown,'#2fbf71');
+  }
+
+  function renderClients(clients){
+    var body = $('clients-body');
+    while(body.firstChild) body.removeChild(body.firstChild);
+    $('clients-empty').style.display = clients.length ? 'none' : 'block';
+    clients.slice().sort(function(a,b){ return (a.ip||'').localeCompare(b.ip||''); }).forEach(function(c){
+      var tr = document.createElement('tr');
+      [c.hostname || '—', c.ip || '—', c.mac || '—'].forEach(function(v){
+        var td = document.createElement('td'); td.textContent = v; tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+  }
+
+  function tile(list, name, state, hint, url, urlText){
+    var row = document.createElement('div'); row.className = 'tile';
+    var nm = document.createElement('span'); nm.className = 'nm';
+    var d = document.createElement('span'); d.className = dot(state);
+    nm.appendChild(d); nm.appendChild(document.createTextNode(name));
+    var h = document.createElement('span'); h.className = 'hint'; h.textContent = hint || '';
+    row.appendChild(nm); row.appendChild(h);
+    if(url){
+      var a = document.createElement('a'); a.className = 'go'; a.href = url;
+      a.textContent = urlText || 'открыть →';
+      if(url.indexOf('http')===0){ a.target='_blank'; a.rel='noopener'; }
+      row.appendChild(a);
+    }
+    list.appendChild(row);
+  }
+
+  function render(s){
+    var wan = s.wan || {}, wifi = s.wifi || {}, svc = s.services || {};
+    var vpn = svc.vpn || {}, ddns = svc.ddns || {}, guest = svc.guest || {};
+    var containers = svc.docker_containers || [];
+    function has(c){ return containers.indexOf(c) >= 0; }
+
+    $('chip-host').textContent = s.hostname || host;
+    $('chip-uptime').textContent = fmtUptime(s.uptime_seconds);
+    var ver = (s.build && s.build.tag && s.build.tag !== 'none') ? s.build.tag
+            : ('OpenWrt ' + ((s.build && s.build.openwrt) || '—'));
+    $('chip-version').textContent = ver;
+
+    var inetOk = !!(wan.ip);
+    $('dot-inet').className = dot(inetOk ? 'ok' : 'bad');
+    $('st-inet').textContent = inetOk ? 'В сети' : 'Нет WAN-адреса';
+    $('st-wanip').textContent = 'WAN IP: ' + (wan.ip || '—') + (wan.device ? '  (' + wan.device + ')' : '');
+    var sig = wifi.signal_dbm ? (' · сигнал ' + wifi.signal_dbm + ' dBm') : '';
+    $('st-uplink').textContent = 'Аплинк: ' + (wifi.uplink_ssid || '—') + sig;
+
+    var now = Date.now();
+    if(prev && prevT && now > prevT){
+      var dt = (now - prevT)/1000;
+      var down = Math.max(0, (wan.rx_bytes - prev.rx)/dt);
+      var up = Math.max(0, (wan.tx_bytes - prev.tx)/dt);
+      $('st-down').textContent = fmtSpeed(down);
+      $('st-up').textContent = fmtSpeed(up);
+      histDown.push(down); histUp.push(up);
+      if(histDown.length > HIST_MAX){ histDown.shift(); histUp.shift(); }
+      drawSpark();
+    }
+    prev = {rx: wan.rx_bytes||0, tx: wan.tx_bytes||0}; prevT = now;
+
+    var clients = s.clients || [];
+    $('st-clients').textContent = String(clients.length);
+    $('st-clients-hint').textContent = 'WiFi-клиентов AP: ' + (wifi.clients!=null ? wifi.clients : '—') + ' · по DHCP: ' + clients.length;
+    renderClients(clients);
+
+    $('st-ssid').textContent = wifi.ap_ssid || '—';
+    $('st-guest').textContent = guest.enabled ? ('гостевой WiFi: ' + (guest.ssid||'—') + ' (изолирован)') : 'гостевая сеть: выключена';
+
+    var list = $('svc-list');
+    while(list.firstChild) list.removeChild(list.firstChild);
+    var haState = has('homeassistant') ? 'ok' : 'unk';
+    tile(list, 'Home Assistant', haState, has('homeassistant') ? 'работает' : 'контейнер: ' + (containers.length ? 'нет в списке' : 'docker не виден'), 'http://'+host+':8123');
+    tile(list, 'Файловый менеджер', has('filebrowser') ? 'ok' : 'unk', has('filebrowser') ? 'работает' : 'порт 8082', 'http://'+host+':8082');
+    tile(list, 'Samba / сетевой диск', 'ok', '\\\\' + host + '\\storage', null);
+    if(svc.torrent) tile(list, 'Торренты (Transmission)', 'ok', 'только из LAN/VPN', 'http://'+host+':9091');
+    if(svc.traffic_stats) tile(list, 'Статистика трафика', 'ok', 'nlbwmon в LuCI', '/cgi-bin/luci/admin/status');
+    if(svc.upnp) tile(list, 'UPnP', 'ok', 'для игр и приложений в LAN', null);
+    if(svc.dlna) tile(list, 'DLNA / медиа', 'ok', 'видео и фото с хранилища на ТВ', null);
+    $('tile-torrent').style.display = svc.torrent ? '' : 'none';
+
+    if(vpn.enabled){
+      $('vpn-block').innerHTML = '';
+      var vt = document.createElement('span');
+      vt.innerHTML = '<span class="dot '+(vpn.initialized?'ok':'bad')+'"></span>';
+      var sp = document.createElement('span');
+      sp.textContent = 'WireGuard ' + (vpn.initialized ? 'работает' : 'ключ не создан (pc-router-vpn init)') +
+        ' · порт ' + (vpn.port||'51820') + '/udp · пиров: ' + (vpn.peers!=null ? vpn.peers : 0);
+      $('vpn-block').appendChild(vt); $('vpn-block').appendChild(sp);
+    } else {
+      $('vpn-block').textContent = 'WireGuard выключен в конфигурации сборки.';
+    }
+    $('ddns-block').textContent = ddns.enabled
+      ? ('DDNS включён: ' + (ddns.domain||'—'))
+      : 'DDNS выключен: для подключения извне понадобится DDNS-домен или публичный IP.';
+
+    $('st-storage').textContent = s.storage_mounted ? 'Смонтировано' : 'Внутренний fallback';
+    var m = /used=(\d+)%/.exec(s.storage_usage || '');
+    $('storage-bar-fill').style.width = m ? m[1] + '%' : '0%';
+    $('storage-text').textContent = (s.storage_usage || '—') + ' · путь: ' + (s.storage || '—');
+
+    var buildTxt = 'Режим: ' + (s.mode||'—') + ' · LAN: ' + (s.lan_ip||'—') +
+      ' · Uptime: ' + fmtUptime(s.uptime_seconds);
+    if(s.build){
+      if(s.build.tag && s.build.tag!=='none') buildTxt += ' · Релиз: ' + s.build.tag;
+      buildTxt += ' · OpenWrt: ' + (s.build.openwrt||'—');
+      if(s.build.git_commit) buildTxt += ' · commit ' + String(s.build.git_commit).slice(0,7);
+      if(s.build.date) buildTxt += ' · сборка ' + s.build.date;
+    }
+    $('sys-info').textContent = buildTxt;
+  }
 
   function loadStatus(){
-    var pre = document.getElementById('status');
-    pre.textContent = 'Загрузка…';
-    fetch('/cgi-bin/pc-router-status.cgi', {cache:'no-store'})
-      .then(function(r){ return r.text(); })
-      .then(function(t){ pre.textContent = t; })
-      .catch(function(e){ pre.textContent = 'Не удалось загрузить статус: ' + e; });
+    fetch('/cgi-bin/pc-router-status.cgi?--json', {cache:'no-store'})
+      .then(function(r){
+        if(!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function(s){
+        $('err-box').style.display = 'none';
+        render(s);
+      })
+      .catch(function(e){
+        var box = $('err-box');
+        box.textContent = 'Не удалось загрузить статус роутера: ' + e.message + '. Панель должна открываться с самого PC-router (http://' + host + '/pc-router.html).';
+        box.style.display = 'block';
+      });
   }
-  document.getElementById('btn-refresh').addEventListener('click', loadStatus);
+  $('btn-refresh').addEventListener('click', loadStatus);
   loadStatus();
+  setInterval(loadStatus, 5000);
 })();
 </script>
 </body>

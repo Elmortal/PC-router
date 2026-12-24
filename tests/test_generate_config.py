@@ -275,5 +275,97 @@ class TestOutputs(unittest.TestCase):
             self.assertEqual(gen.main(["--config", str(cfgp), "--secrets", str(secp), "--check"]), 2)
 
 
+
+class TestKeeneticFeatures(unittest.TestCase):
+    """WireGuard VPN, DDNS, гостевая WiFi, Transmission, UPnP (docs/REMOTE_ACCESS.md)."""
+
+    def test_vpn_default_on_generates_wg0_without_key(self):
+        cfg = base_cfg()
+        self.assertEqual(gen.validate(cfg), [])
+        net = gen.gen_network(cfg)
+        self.assertIn("config interface 'wg0'", net)
+        self.assertIn("option proto 'wireguard'", net)
+        self.assertIn("option listen_port '51820'", net)
+        self.assertIn("10.66.0.1/24", net)
+        # Приватный ключ в образ НЕ вшивается — его создаёт устройство при первом запуске
+        self.assertNotIn("private_key", net)
+        self.assertIn("list network 'wg0'", gen.gen_firewall(cfg))
+
+    def test_vpn_off_no_wg0(self):
+        cfg = base_cfg(ENABLE_VPN="0")
+        self.assertNotIn("wg0", gen.gen_network(cfg))
+        self.assertNotIn("wg0", gen.gen_firewall(cfg))
+
+    def test_vpn_bad_port_and_overlapping_subnet_rejected(self):
+        self.assertTrue(any("VPN_PORT" in e for e in gen.validate(base_cfg(VPN_PORT="99999"))))
+        self.assertTrue(any("VPN_SUBNET" in e for e in gen.validate(base_cfg(VPN_SUBNET="192.168.5.0/24"))))
+
+    def test_guest_wifi_full_stack_routed(self):
+        cfg = base_cfg(ENABLE_GUEST_WIFI="1", GUEST_PASSWORD="guestpass123")
+        self.assertEqual(gen.validate(cfg), [])
+        wl = gen.gen_wireless(cfg)
+        self.assertIn("config wifi-iface 'guest'", wl)
+        self.assertIn("option isolate '1'", wl)
+        self.assertIn("PC-Router-Guest", wl)
+        self.assertIn("config interface 'guest'", gen.gen_network(cfg))
+        self.assertIn("config dhcp 'guest'", gen.gen_dhcp(cfg))
+        fw = gen.gen_firewall(cfg)
+        self.assertIn("option name 'guest'", fw)
+        self.assertIn("option src 'guest'", fw)
+        self.assertIn("option dest 'wan'", fw)
+
+    def test_guest_wifi_bridged_rejected(self):
+        cfg = base_cfg(PC_ROUTER_MODE="bridged", LAN_IP="192.168.0.2",
+                       LAN_GATEWAY="192.168.0.1", ENABLE_GUEST_WIFI="1")
+        errs = gen.validate(cfg)
+        self.assertTrue(any("ENABLE_GUEST_WIFI" in e for e in errs), errs)
+
+    def test_guest_short_password_rejected(self):
+        errs = gen.validate(base_cfg(ENABLE_GUEST_WIFI="1", GUEST_PASSWORD="short"))
+        self.assertTrue(any("GUEST_PASSWORD" in e for e in errs), errs)
+
+    def test_ddns_duckdns_config_and_secret_placement(self):
+        cfg = base_cfg(ENABLE_DDNS="1", DDNS_DOMAIN="mynetwork", DDNS_TOKEN="duck-token-123")
+        self.assertEqual(gen.validate(cfg), [])
+        d = gen.gen_ddns(cfg)
+        self.assertIn("duckdns.org/update", d)
+        self.assertIn("mynetwork", d)
+        self.assertIn("option interface 'wwan'", d)
+        self.assertIn("DDNS_TOKEN='duck-token-123'", gen.gen_secrets_env(cfg))
+        self.assertNotIn("duck-token-123", gen.gen_pc_router_env(cfg))
+        summary = json.dumps(gen.summary_dict(cfg), ensure_ascii=False)
+        self.assertNotIn("duck-token-123", summary)
+        ra = gen.summary_dict(cfg)["remote_access"]
+        self.assertEqual(ra["ddns"]["domain"], "mynetwork")
+        self.assertTrue(ra["vpn"]["enabled"])  # VPN по умолчанию включён
+
+    def test_ddns_custom_requires_url(self):
+        errs = gen.validate(base_cfg(ENABLE_DDNS="1", DDNS_PROVIDER="custom", DDNS_DOMAIN="example.com"))
+        self.assertTrue(any("DDNS_UPDATE_URL" in e for e in errs), errs)
+        ok = gen.validate(base_cfg(ENABLE_DDNS="1", DDNS_PROVIDER="custom", DDNS_DOMAIN="example.com",
+                                   DDNS_UPDATE_URL="https://x/?d=[DOMAIN]&ip=[IP]"))
+        self.assertEqual(ok, [])
+
+    def test_transmission_and_upnp_outputs(self):
+        cfg = base_cfg(ENABLE_TORRENT="1", ENABLE_UPNP="1")
+        with tempfile.TemporaryDirectory() as td:
+            files = gen.write_outputs(cfg, Path(td))
+            self.assertIn("transmission", files)
+            self.assertIn("upnpd", files)
+            tr = Path(files["transmission"]).read_text(encoding="utf-8")
+            self.assertIn("download_dir '/mnt/storage/torrents'", tr)
+            self.assertIn("rpc_port '9091'", tr)
+            up = Path(files["upnpd"]).read_text(encoding="utf-8")
+            self.assertIn("internal_iface 'lan'", up)
+
+    def test_summary_services_include_keenetic_set(self):
+        svc = gen.summary_dict(base_cfg())["services"]
+        for k in ("vpn_wireguard", "ddns", "guest_wifi", "torrent", "traffic_stats", "upnp"):
+            self.assertIn(k, svc)
+        self.assertTrue(svc["vpn_wireguard"])   # по умолчанию вкл
+        self.assertTrue(svc["traffic_stats"])   # по умолчанию вкл
+        self.assertFalse(svc["ddns"])
+        self.assertFalse(svc["guest_wifi"])
+
 if __name__ == "__main__":
     unittest.main()

@@ -182,6 +182,16 @@ gen_fstab
 pcr_is_enabled DISABLE_WIFI_POWERSAVE && pcr_apply_performance_tuning || true
 [ -x /etc/init.d/homeassistant ] && (pcr_is_enabled ENABLE_HOMEASSISTANT || pcr_is_enabled ENABLE_FILEBROWSER || pcr_is_enabled ENABLE_ZIGBEE2MQTT) \
     && /etc/init.d/homeassistant enable 2>/dev/null || true
+[ -x /etc/init.d/ddns ] && pcr_is_enabled ENABLE_DDNS && /etc/init.d/ddns enable 2>/dev/null || true
+[ -x /etc/init.d/transmission-daemon ] && pcr_is_enabled ENABLE_TORRENT && /etc/init.d/transmission-daemon enable 2>/dev/null || true
+[ -x /etc/init.d/nlbwmon ] && pcr_is_enabled ENABLE_TRAFFIC_STATS && /etc/init.d/nlbwmon enable 2>/dev/null || true
+[ -x /etc/init.d/miniupnpd ] && pcr_is_enabled ENABLE_UPNP && /etc/init.d/miniupnpd enable 2>/dev/null || true
+# WireGuard: ключ сервера генерируется ТОЛЬКО на этом устройстве при первом запуске
+# (в образ вшивается лишь отключённый интерфейс wg0 без ключа).
+if pcr_is_enabled ENABLE_VPN && [ -x /usr/sbin/pc-router-vpn ]; then
+    /usr/sbin/pc-router-vpn init >/dev/null 2>&1 \
+        || pcr_log "pc-router-vpn init не выполнился при первом запуске — выполните вручную: pc-router-vpn init"
+fi
 
 # Применить fstab сразу (block mount смонтирует устройства без перезагрузки)
 command -v block >/dev/null 2>&1 && block mount >/dev/null 2>&1 || true

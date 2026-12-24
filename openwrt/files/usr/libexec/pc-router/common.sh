@@ -86,7 +86,10 @@ pcr_ensure_dirs() {
              "$base/zigbee2mqtt/data" \
              "$base/zigbee2mqtt/mqtt/data" \
              "$base/shared" \
-             "$base/backups" 2>/dev/null || true
+             "$base/backups" \
+             "$base/torrents" \
+             "$base/torrents/.incomplete" \
+             "$base/.transmission" 2>/dev/null || true
     if ! pcr_storage_mounted; then
         # fallback живёт во внутреннем overlay — папка хранилища обязана существовать,
         # иначе Samba будет отдавать пустой каталог рутфса.

@@ -92,6 +92,7 @@ sed "s#__TIME_ZONE__#${TIME_ZONE:-Europe/Amsterdam}#g" homeassistant/configurati
 {
     echo "BUILD_OPENWRT_VERSION=$OPENWRT_VERSION"
     echo "BUILD_GIT_COMMIT=$(git rev-parse HEAD 2>/dev/null || echo unknown)"
+    echo "BUILD_TAG=$(git describe --tags --exact-match 2>/dev/null || echo none)"
     echo "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "BUILD_PROFILE=generic"
     echo "BUILD_MODE=${PC_ROUTER_MODE:-unknown}"
@@ -126,6 +127,15 @@ OPTIONAL_PACKAGES=(
 )
 [ "${ENABLE_NFS:-0}" = "1" ] && OPTIONAL_PACKAGES+=(nfs-kernel-server luci-app-nfsd)
 [ "${ENABLE_DLNA:-0}" = "1" ] && OPTIONAL_PACKAGES+=(minidlna luci-app-minidlna)
+# Keenetic-подобные сервисы (пакеты — OPTIONAL: отсутствующие в фиде сборки версии
+# будут пропущены с предупреждением в retry-цикле, а не уронят сборку).
+[ "${ENABLE_VPN:-0}" = "1" ] && OPTIONAL_PACKAGES+=(wireguard-tools kmod-wireguard luci-proto-wireguard qrencode)
+# Пакеты DDNS — всегда в образе (маленькие): сервис включается конфигом сборки
+# (ENABLE_DDNS=1) или вручную в LuCI на уже установленном роутере.
+OPTIONAL_PACKAGES+=(ddns-scripts ddns-scripts-duckdns luci-app-ddns)
+[ "${ENABLE_TORRENT:-0}" = "1" ] && OPTIONAL_PACKAGES+=(transmission-daemon luci-app-transmission)
+[ "${ENABLE_TRAFFIC_STATS:-0}" = "1" ] && OPTIONAL_PACKAGES+=(nlbwmon luci-app-nlbwmon)
+[ "${ENABLE_UPNP:-0}" = "1" ] && OPTIONAL_PACKAGES+=(miniupnpd luci-app-upnp)
 [ "${ENABLE_ZIGBEE2MQTT:-0}" = "1" ] && OPTIONAL_PACKAGES+=(
     kmod-usb-serial kmod-usb-serial-cp210x kmod-usb-serial-ch341 kmod-usb-acm kmod-usb-serial-ftdi kmod-usb-serial-pl2303
 )
