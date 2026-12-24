@@ -23,8 +23,8 @@ OUT_DIR="$ROOT_DIR/build/debian-services"
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --storage) STORAGE_PATH="$2"; shift 2 ;;
-        --timezone) TIME_ZONE="$2"; shift 2 ;;
+        --storage) [ $# -ge 2 ] || { echo "--storage требует путь" >&2; exit 2; }; STORAGE_PATH="$2"; shift 2 ;;
+        --timezone) [ $# -ge 2 ] || { echo "--timezone требует значение" >&2; exit 2; }; TIME_ZONE="$2"; shift 2 ;;
         --enable-zigbee) ENABLE_ZIGBEE=1; shift ;;
         --no-samba) ENABLE_SAMBA=0; shift ;;
         --dry-run) DRY_RUN=1; shift ;;
@@ -32,6 +32,23 @@ while [ $# -gt 0 ]; do
         *) echo "Неизвестный аргумент: $1" >&2; exit 2 ;;
     esac
 done
+
+# Путь хранилища — абсолютный и без завершающего слэша: иначе ломаются
+# systemd-юниты, Samba и проверка смонтированности в панели.
+case "$STORAGE_PATH" in
+    /*) ;;
+    *) STORAGE_PATH="$PWD/$STORAGE_PATH" ;;
+esac
+while [ "$STORAGE_PATH" != "/" ]; do
+    case "$STORAGE_PATH" in */) STORAGE_PATH="${STORAGE_PATH%/}" ;; *) break ;; esac
+done
+
+# База File Browser живёт НЕ на внешнем диске, а в локальном каталоге хоста:
+# на exFAT/NTFS sqlite работать не умеет (блокировки), а каталог, созданный
+# root'ом, недоступен пользователю uid1000, под которым работает образ
+# (USER user в Dockerfile) — контейнер падал в crash-loop. Старая БД из
+# $STORAGE_PATH/filebrowser/data при этом мигрируется копированием.
+FB_DB_HOST="${FB_DB_HOST:-/var/lib/pc-router/filebrowser}"
 
 HA_IMAGE="ghcr.io/home-assistant/home-assistant:stable"
 FB_IMAGE="filebrowser/filebrowser:latest"
@@ -67,13 +84,15 @@ EOF
     cat > "$dest/pc-router-filebrowser.service" <<EOF
 [Unit]
 Description=PC-router File Browser (storage web UI, :8082)
-After=docker.service
+After=network-online.target docker.service
+Wants=network-online.target
 Requires=docker.service
 
 [Service]
 User=root
 ExecStartPre=-/usr/bin/docker rm -f filebrowser
-ExecStart=/usr/bin/docker run --rm --name filebrowser -p 8082:80 -e FB_DATABASE=/srv/filebrowser/data/filebrowser.db -v $STORAGE_PATH:/srv $FB_IMAGE
+ExecStartPre=/bin/mkdir -p $FB_DB_HOST
+ExecStart=/usr/bin/docker run --rm --name filebrowser --user 0:0 -p 8082:80 -e FB_DATABASE=/database/filebrowser.db -v $STORAGE_PATH:/srv -v $FB_DB_HOST:/database $FB_IMAGE
 ExecStop=/usr/bin/docker stop filebrowser
 Restart=always
 RestartSec=10
@@ -122,8 +141,18 @@ EOF
 
 seed_configs() {
     # Только если конфигураций ещё нет — существующие не затираем.
-    mkdir -p "$HA_CONFIG" "$STORAGE_PATH/filebrowser/data" \
+    mkdir -p "$HA_CONFIG" "$FB_DB_HOST" \
              "$STORAGE_PATH/zigbee2mqtt/data" "$STORAGE_PATH/zigbee2mqtt/mqtt/config" "$STORAGE_PATH/zigbee2mqtt/mqtt/data"
+    chown 1000:1000 "$FB_DB_HOST" 2>/dev/null || true
+    # Миграция старой БД File Browser (раньше лежала внутри хранилища).
+    if [ ! -f "$FB_DB_HOST/filebrowser.db" ]; then
+        for suffix in "" "-wal" "-shm"; do
+            if [ -f "$STORAGE_PATH/filebrowser/data/filebrowser.db$suffix" ]; then
+                cp -a "$STORAGE_PATH/filebrowser/data/filebrowser.db$suffix" "$FB_DB_HOST/filebrowser.db$suffix" 2>/dev/null || true
+            fi
+        done
+        [ -f "$FB_DB_HOST/filebrowser.db" ] && echo "БД File Browser мигрирована в $FB_DB_HOST"
+    fi
     if [ ! -f "$HA_CONFIG/configuration.yaml" ]; then
         sed "s#__TIME_ZONE__#$TIME_ZONE#g" "$ROOT_DIR/homeassistant/configuration.yaml" > "$HA_CONFIG/configuration.yaml"
         echo "Создан $HA_CONFIG/configuration.yaml из шаблона репозитория"
@@ -174,13 +203,39 @@ pkgs="docker.io curl ca-certificates"
 apt-get install -y $pkgs
 systemctl enable --now docker
 
+if [ -d "$STORAGE_PATH" ] && ! grep -q " $STORAGE_PATH " /proc/mounts 2>/dev/null; then
+    echo "ВНИМАНИЕ: $STORAGE_PATH не является точкой монтирования — данные будут на системном диске."
+    echo "Примонтируйте диск в $STORAGE_PATH (fstab), затем перезапустите: systemctl restart pc-router-homeassistant pc-router-filebrowser"
+fi
 seed_configs
 gen_units "$UNIT_DIR"
 systemctl daemon-reload
-systemctl enable --now pc-router-filebrowser.service
-systemctl enable --now pc-router-homeassistant.service
+# restart (а не enable --now): на повторном запуске применяет свежие юниты
+# к уже работающим контейнерам. Ошибка старта не фатальна: сервисы сами
+# перезапускаются по Restart=always, а точную причину покажет журнал.
+systemctl enable pc-router-filebrowser.service
+systemctl restart pc-router-filebrowser.service || echo "ВНИМАНИЕ: File Browser не стартовал сразу — см. journalctl -u pc-router-filebrowser -n 30"
+systemctl enable pc-router-homeassistant.service
+systemctl restart pc-router-homeassistant.service || echo "ВНИМАНИЕ: Home Assistant не стартовал сразу — см. journalctl -u pc-router-homeassistant -n 30"
 if [ "$ENABLE_ZIGBEE" = "1" ]; then
-    systemctl enable --now pc-router-mosquitto.service pc-router-zigbee2mqtt.service
+    systemctl enable pc-router-mosquitto.service pc-router-zigbee2mqtt.service
+    systemctl restart pc-router-mosquitto.service pc-router-zigbee2mqtt.service || echo "ВНИМАНИЕ: MQTT/Zigbee2MQTT не стартовали сразу — см. journalctl -u pc-router-mosquitto -n 30"
+fi
+
+# Админ File Browser из окружения (если заданы FILEBROWSER_ADMIN_USER/PASSWORD):
+# сервер создаёт БД при первом старте, затем добавляем пользователя. Если БД
+# уже существовала (миграция или старый логин) — users add честно не применится,
+# пароль тогда меняется в веб-интерфейсе; по умолчанию вход admin/admin.
+if [ -n "${FILEBROWSER_ADMIN_USER:-}" ] && [ -n "${FILEBROWSER_ADMIN_PASSWORD:-}" ]; then
+    echo "File Browser: жду готовности :8082 и создаю пользователя $FILEBROWSER_ADMIN_USER..."
+    for _ in $(seq 1 15); do curl -fs -o /dev/null http://127.0.0.1:8082/ 2>/dev/null && break; sleep 2; done
+    if docker exec filebrowser filebrowser --database /database/filebrowser.db \
+           users add "$FILEBROWSER_ADMIN_USER" "$FILEBROWSER_ADMIN_PASSWORD" --perm.admin >/dev/null 2>&1; then
+        echo "File Browser: пользователь $FILEBROWSER_ADMIN_USER создан."
+    else
+        echo "File Browser: пользователь из окружения НЕ создан (возможно, уже существует или БД занята)."
+        echo "Вход по умолчанию: admin / admin — смените пароль в веб-интерфейсе http://192.168.5.1:8082"
+    fi
 fi
 
 if [ "$ENABLE_SAMBA" = "1" ]; then
@@ -206,3 +261,4 @@ echo "  Home Assistant: http://${host_ip:-<IP-хоста>}:8123"
 echo "  File Browser:   http://${host_ip:-<IP-хоста>}:8082"
 [ "$ENABLE_ZIGBEE" = "1" ] && echo "  Zigbee2MQTT UI: http://${host_ip:-<IP-хоста>}:8080"
 echo "Логи: journalctl -u pc-router-homeassistant -f"
+echo "File Browser: первый вход admin/admin (смените пароль!), БД: $FB_DB_HOST/filebrowser.db"

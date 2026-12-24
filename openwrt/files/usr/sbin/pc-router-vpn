@@ -197,10 +197,16 @@ reload_wg() {
     fi
 }
 server_public_key() {
-    if [ -r "$SERVER_PUB_FILE" ]; then cat "$SERVER_PUB_FILE"; return 0; fi
-    [ -n "$WG_SERVER_PUB_CACHE" ] && { printf '%s' "$WG_SERVER_PUB_CACHE"; return 0; }
+    # Вычисляем из приватного ключа в приоритете: файл SERVER_PUB_FILE может
+    # устареть, если приватный ключ сервера меняли вручную.
     local priv; priv="$(srv_priv_get)"
-    if [ -n "$priv" ] && have_wg; then printf '%s' "$priv" | wg pubkey 2>/dev/null || true; fi
+    if [ -n "$priv" ] && have_wg; then
+        local pub; pub="$(printf '%s' "$priv" | wg pubkey 2>/dev/null || true)"
+        [ -n "$pub" ] && { printf '%s' "$pub"; return 0; }
+    fi
+    [ -n "$WG_SERVER_PUB_CACHE" ] && { printf '%s' "$WG_SERVER_PUB_CACHE"; return 0; }
+    if [ -r "$SERVER_PUB_FILE" ]; then cat "$SERVER_PUB_FILE"; return 0; fi
+    return 0
 }
 write_server_pub() {
     local pub; pub="$(server_public_key)"
@@ -350,6 +356,9 @@ do_add_client() {
 do_remove_client() {
     local name="$1"
     [ -n "$name" ] || { echo "Укажите имя клиента" >&2; exit 2; }
+    case "$name" in
+        *[!A-Za-z0-9_-]*|'') echo "Имя клиента: только буквы/цифры/_/- : $name" >&2; exit 2 ;;
+    esac
     local found; found="$(find_peer "$name")"
     if [ "$WG_BACKEND" = "uci" ]; then
         if [ -n "$found" ]; then
