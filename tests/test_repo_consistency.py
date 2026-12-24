@@ -690,5 +690,36 @@ class TestDebianDesktopProfile(unittest.TestCase):
         self.assertIn("PC-router", txt)
 
 
+
+class TestCloudflareTunnelConsistency(unittest.TestCase):
+    def test_init_script_downloads_binary(self):
+        init = ROOT / "openwrt/files/etc/init.d/pc-router-cloudflared"
+        self.assertTrue(init.is_file(), "нет init.d/pc-router-cloudflared")
+        self.assertTrue(os.access(init, os.X_OK), "pc-router-cloudflared не исполняемый")
+        text = init.read_text()
+        for needle in ("cloudflared-linux-amd64", "/etc/cloudflared/token",
+                       "tunnel --no-autoupdate run --token", "ensure_bin"):
+            self.assertIn(needle, text)
+
+    def test_templates_have_keys(self):
+        cfg = (ROOT / "config.example.env").read_text()
+        sec = (ROOT / "config.secrets.example.env").read_text()
+        self.assertIn("ENABLE_CLOUDFLARE=0", cfg)
+        self.assertIn("ENABLE_RELAY=0", cfg)
+        self.assertIn("CLOUDFLARE_TUNNEL_TOKEN=", sec)
+        self.assertIn("FRP_TOKEN=", sec)
+
+    def test_debian_installer_cloudflare_branch(self):
+        text = (ROOT / "scripts/debian-desktop/install-router-desktop.sh").read_text()
+        for needle in ("CLOUDFLARE_TUNNEL_TOKEN", "cloudflared-linux-amd64",
+                       "pc-router-cloudflared.service", "/etc/cloudflared/token"):
+            self.assertIn(needle, text)
+
+    def test_docs_section(self):
+        text = (ROOT / "docs/REMOTE_ACCESS.md").read_text()
+        self.assertIn("Cloudflare Tunnel: KeenDNS-аналог вообще без VPS", text)
+        self.assertIn("ENABLE_CLOUDFLARE", text)
+
+
 if __name__ == "__main__":
     unittest.main()

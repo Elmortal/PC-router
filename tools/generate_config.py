@@ -98,6 +98,10 @@ DEFAULTS = {
     "FRP_SERVER_PORT": "7000",
     "FRP_REMOTE_HA_PORT": "18123",
     "FRP_REMOTE_PANEL_PORT": "18080",
+    # KeenDNS-аналог БЕЗ VPS: Cloudflare Tunnel. Токен туннеля из Zero Trust —
+    # в секретах; маршруты home.example.com -> localhost:8123 настраиваются
+    # в dashboard Cloudflare (туннель удалённо управляемый).
+    "ENABLE_CLOUDFLARE": "0",
     # --- секреты ---
     "UPLINK_PASSWORD": "",
     "AP_PASSWORD": "",
@@ -109,6 +113,7 @@ DEFAULTS = {
     "GUEST_PASSWORD": "",
     "DDNS_TOKEN": "",
     "FRP_TOKEN": "",
+    "CLOUDFLARE_TUNNEL_TOKEN": "",
 }
 
 SECRET_KEYS = (
@@ -120,6 +125,7 @@ SECRET_KEYS = (
     "GUEST_PASSWORD",
     "DDNS_TOKEN",
     "FRP_TOKEN",
+    "CLOUDFLARE_TUNNEL_TOKEN",
 )
 
 HA_IMAGE = "ghcr.io/home-assistant/home-assistant:stable"
@@ -359,6 +365,12 @@ def validate(cfg: dict, *, require_upyplink_secret: bool = True) -> list:
                 errors.append(f"{pk} должен быть числом 1..65535, получено {cfg.get(pk)!r}")
         if relay_ports.get("FRP_REMOTE_HA_PORT") == relay_ports.get("FRP_REMOTE_PANEL_PORT") and "FRP_REMOTE_HA_PORT" in relay_ports:
             errors.append("FRP_REMOTE_HA_PORT и FRP_REMOTE_PANEL_PORT должны различаться")
+
+    # Cloudflare Tunnel (KeenDNS-аналог без VPS)
+    if truthy(cfg.get("ENABLE_CLOUDFLARE", "0")):
+        _tok = str(cfg.get("CLOUDFLARE_TUNNEL_TOKEN", "")).strip()
+        if len(_tok) < 20:
+            errors.append("CLOUDFLARE_TUNNEL_TOKEN пуст или слишком короткий: вставьте токен туннеля из Cloudflare Zero Trust (Networks -> Tunnels -> Install connector) в config.secrets.env")
 
     if cfg.get("ENABLE_ZIGBEE2MQTT") == "1" and not truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
         errors.append("ENABLE_ZIGBEE2MQTT=1 требует ENABLE_HOMEASSISTANT=1")
@@ -1000,6 +1012,7 @@ def summary_dict(cfg: dict) -> dict:
             "traffic_stats": truthy(cfg.get("ENABLE_TRAFFIC_STATS", "0")),
             "upnp": truthy(cfg.get("ENABLE_UPNP", "0")),
             "relay_frp": truthy(cfg.get("ENABLE_RELAY", "0")),
+            "cloudflare_tunnel": truthy(cfg.get("ENABLE_CLOUDFLARE", "0")),
         },
         "remote_access": {
             "vpn": {
@@ -1024,6 +1037,9 @@ def summary_dict(cfg: dict) -> dict:
                 "server_port": cfg.get("FRP_SERVER_PORT"),
                 "ha_remote_port": cfg.get("FRP_REMOTE_HA_PORT"),
                 "panel_remote_port": cfg.get("FRP_REMOTE_PANEL_PORT"),
+            },
+            "cloudflare_tunnel": {
+                "enabled": truthy(cfg.get("ENABLE_CLOUDFLARE", "0")),
             },
         },
         "warnings": build_warnings(cfg),
@@ -1087,6 +1103,13 @@ def build_warnings(cfg: dict) -> list:
             "На VPS закройте файрволом всё, кроме портов frps и проброшенных; для публичного доступа к HA "
             "перед frp поставьте HTTPS-прокси с авторизацией (пример — docs/frp/Caddyfile.example)."
         )
+    if truthy(cfg.get("ENABLE_CLOUDFLARE", "0")):
+        w.append(
+            "Cloudflare Tunnel включён: наружу по вашим доменам торчат только сервисы, "
+            "прописанные в Zero Trust (рекомендуем только HA и панель). Перед публикацией HA "
+            "включите Access-политику (только ваш email) — иначе HA будет доступен любому, "
+            "кто знает домен (см. docs/REMOTE_ACCESS.md)."
+        )
     if not cfg.get("SAMBA_PASSWORD") and truthy(cfg.get("ENABLE_SAMBA", "0")):
         w.append("SAMBA_PASSWORD пуст: шаринг Samba работает гостевым на запись в домашней LAN. Задайте пароль для ограничения доступа.")
     return w
@@ -1122,6 +1145,9 @@ def write_outputs(cfg: dict, out_dir: Path) -> dict:
     if truthy(cfg.get("ENABLE_RELAY", "0")):
         # Токен внутри — файл 0600 (секрет только на этом устройстве/в образе вашей сборки)
         files["frpc_toml"] = w("etc/frp/frpc.toml", gen_frp_toml(cfg), 0o600)
+    if truthy(cfg.get("ENABLE_CLOUDFLARE", "0")):
+        # Токен туннеля — файл 0600; маршруты туннеля управляются из Zero Trust dashboard
+        files["cloudflare_token"] = w("etc/cloudflared/token", str(cfg.get("CLOUDFLARE_TUNNEL_TOKEN", "")).strip() + "\n", 0o600)
     if truthy(cfg.get("ENABLE_HOMEASSISTANT", "0")):
         files["avahi_daemon"] = w(
             "etc/avahi/avahi-daemon.conf",
@@ -1154,6 +1180,7 @@ def write_outputs(cfg: dict, out_dir: Path) -> dict:
     txt.append(f"  DDNS:             {'ВКЛ ' + str(ra['ddns']['domain']) if ra['ddns']['enabled'] else 'выкл'}")
     txt.append(f"  Гостевая WiFi:    {'ВКЛ ' + str(ra['guest_wifi']['ssid']) if ra['guest_wifi']['enabled'] else 'выкл'}")
     txt.append(f"  Релей frp:        {'ВКЛ ' + str(ra['relay']['server']) + ':' + str(ra['relay']['ha_remote_port']) + ' (HA), :' + str(ra['relay']['panel_remote_port']) + ' (панель)' if ra['relay']['enabled'] else 'выкл'}")
+    txt.append(f"  Cloudflare Tunnel: {'ВКЛ (маршруты — в Zero Trust dashboard)' if ra['cloudflare_tunnel']['enabled'] else 'выкл'}")
     txt.append("")
     txt.append("Адреса управления:")
     for name, url in summary["management_urls"].items():

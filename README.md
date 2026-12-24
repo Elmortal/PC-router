@@ -226,7 +226,10 @@ pc-router-vpn list-clients
 (`ENABLE_RELAY=1`, `FRP_SERVER_ADDR`, `FRP_TOKEN` в секретах) — Home Assistant
 и панель доступны по порту/домену вашего VPS даже за CGNAT провайдера, а с
 Caddy (пример в `docs/frp/`) — по HTTPS и личному домену, как KeenDNS.
-LuCI наружу не проксируется никогда.
+LuCI наружу не проксируется никогда. **VPS не нужен вовсе**, если выбрать
+Cloudflare Tunnel (`ENABLE_CLOUDFLARE=1`, токен туннеля из Cloudflare Zero Trust
+в секреты): cloudflared сам подключается из дома к Cloudflare, а снаружи HA и
+панель доступны по вашему домену на HTTPS — почти буквальный KeenDNS.
 
 Осталось на главном роутере пробросить **UDP 51820** на этот PC-router
 (и зарезервировать его IP) — и Home Assistant, файлы и панель доступны из

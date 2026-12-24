@@ -417,3 +417,35 @@ class TestFrpRelay(unittest.TestCase):
             self.assertTrue(frp.is_file())
             self.assertEqual(oct(frp.stat().st_mode & 0o777), "0o600")
             self.assertIn("tok", frp.read_text())
+
+
+class TestCloudflareTunnel(unittest.TestCase):
+    def test_cloudflare_default_off(self):
+        cfg = base_cfg()
+        self.assertEqual(gen.validate(cfg), [])
+        s = gen.summary_dict(cfg)
+        self.assertFalse(s["remote_access"]["cloudflare_tunnel"]["enabled"])
+        self.assertFalse(s["services"]["cloudflare_tunnel"])
+
+    def test_cloudflare_enabled_outputs_token_file(self):
+        cfg = base_cfg(ENABLE_CLOUDFLARE="1",
+                       CLOUDFLARE_TUNNEL_TOKEN="eyJhbGciOiJIUzI1NiJ9.long.token.value.here")
+        self.assertEqual(gen.validate(cfg), [])
+        s = gen.summary_dict(cfg)
+        self.assertTrue(s["remote_access"]["cloudflare_tunnel"]["enabled"])
+        self.assertNotIn("eyJhbGci", str(s))
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "out"
+            files = gen.write_outputs(cfg, out)
+            tok = out / "etc/cloudflared/token"
+            self.assertIn("cloudflare_token", files)
+            self.assertTrue(tok.is_file())
+            self.assertEqual(oct(tok.stat().st_mode & 0o777), "0o600")
+            self.assertTrue(tok.read_text().startswith("eyJhbGci"))
+        # токен не должен попадать в публичный env (только в secrets.env)
+        self.assertNotIn("CLOUDFLARE_TUNNEL_TOKEN", gen.gen_pc_router_env(cfg))
+
+    def test_cloudflare_short_token_rejected(self):
+        cfg = base_cfg(ENABLE_CLOUDFLARE="1", CLOUDFLARE_TUNNEL_TOKEN="short")
+        errs = [e for e in gen.validate(cfg) if "CLOUDFLARE" in e]
+        self.assertTrue(errs, "короткий токен должен отклоняться")

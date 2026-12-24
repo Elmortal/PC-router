@@ -52,6 +52,8 @@ FRP_TOKEN="${FRP_TOKEN:-}"
 FRP_REMOTE_HA_PORT="${FRP_REMOTE_HA_PORT:-18123}"
 FRP_REMOTE_PANEL_PORT="${FRP_REMOTE_PANEL_PORT:-18080}"
 FRP_VERSION="${FRP_VERSION:-0.62.1}"
+CLOUDFLARE_TUNNEL_TOKEN="${CLOUDFLARE_TUNNEL_TOKEN:-}"
+CLOUDFLARED_VERSION="${CLOUDFLARED_VERSION:-2024.12.2}"
 PANEL_DIR="/opt/pc-router"
 LAN_PREFIX="$(printf '%s' "$LAN_IP" | cut -d. -f1-3)"
 
@@ -268,7 +270,7 @@ EOF
 run /usr/local/sbin/pc-router-vpn init
 run systemctl enable wg-quick@wg0
 
-# ── 8. Релей frp (KeenDNS-аналог), если задан VPS ────────────────────────────
+# ── 8. Релей (KeenDNS-аналог): свой VPS (frp) ИЛИ Cloudflare Tunnel (без VPS) ──
 if [ -n "$FRP_SERVER_ADDR" ]; then
     log "[8/9] frpc-релей -> $FRP_SERVER_ADDR:$FRP_SERVER_PORT"
     arch="$(uname -m)"; [ "$arch" = "x86_64" ] && arch="amd64"
@@ -311,8 +313,35 @@ RestartSec=5
 WantedBy=multi-user.target
 EOF
     run systemctl enable pc-router-frpc
+elif [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then
+    log "[8/9] Cloudflare Tunnel (KeenDNS-аналог без VPS): маршруты home.* -> :8123 задаются в Zero Trust"
+    if ! run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"; then
+        run curl -fsSL -o /tmp/cloudflared "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+    fi
+    run chmod +x /tmp/cloudflared
+    run install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
+    run mkdir -p /etc/cloudflared
+    write_file /etc/cloudflared/token <<EOF
+$CLOUDFLARE_TUNNEL_TOKEN
+EOF
+    run chmod 600 /etc/cloudflared/token
+    write_file /etc/systemd/system/pc-router-cloudflared.service <<EOF
+[Unit]
+Description=PC-router Cloudflare Tunnel client
+After=network-online.target pc-router-panel.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/bin/sh -c 'exec /usr/local/bin/cloudflared tunnel --no-autoupdate run --token "\$(cat /etc/cloudflared/token)"'
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    run systemctl enable pc-router-cloudflared
 else
-    log "[8/9] Релей frp не задан (FRP_SERVER_ADDR пуст) — пропуск"
+    log "[8/9] Релей не задан (ни FRP_SERVER_ADDR, ни CLOUDFLARE_TUNNEL_TOKEN) — пропуск"
 fi
 
 # ── 9. Панель + киоск KDE ────────────────────────────────────────────────────
@@ -362,5 +391,8 @@ echo "  HA:          http://$LAN_IP:8123   Файлы: http://$LAN_IP:8082"
 echo "  VPN:         pc-router-vpn add-client phone (конфиг для телефона)"
 if [ -n "$FRP_SERVER_ADDR" ]; then
     echo "  Релей frp:   HA http://$FRP_SERVER_ADDR:$FRP_REMOTE_HA_PORT · панель http://$FRP_SERVER_ADDR:$FRP_REMOTE_PANEL_PORT"
+fi
+if [ -n "$CLOUDFLARE_TUNNEL_TOKEN" ]; then
+    echo "  Cloudflare:  маршруты home.example.com -> http://localhost:8123 и panel.example.com -> http://localhost:80 задайте в Zero Trust (Networks -> Tunnels)"
 fi
 echo "  Внимание: пользователь $DESKTOP_USER имеет sudo без пароля (см. /etc/sudoers.d/pc-router)."
