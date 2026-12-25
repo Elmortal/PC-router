@@ -13,6 +13,39 @@ local TOKEN_FILE = os.getenv("PCR_API_TOKEN_FILE") or "/etc/pc-router/api.token"
 local ENV_FILE = os.getenv("PCR_ENV_FILE") or "/etc/pc-router/pc-router.env"
 local CFG_DIR = os.getenv("PCR_CFG_DIR") or "/etc/config"
 local BUILD_INFO = os.getenv("PCR_BUILD_INFO_FILE") or "/etc/pc-router/build-info.env"
+
+-- Zapret (nfqws), VPN-клиент провайдера, веб-обновление: те же пути, что в
+-- Debian-профиле (аргументы/бинарник zapret, конфиг WireGuard-клиента).
+local ZAPRET_BIN = os.getenv("PCR_ZAPRET_BIN") or "/opt/zapret/nfqws"
+local ZAPRET_ARGS_FILE = os.getenv("PCR_ZAPRET_ARGS_FILE") or "/etc/zapret/nfqws.args"
+local ZAPRET_NFT = os.getenv("PCR_ZAPRET_NFT") or "/etc/zapret/pc-router-queue.nft"
+local WG_CLIENT_CONF = os.getenv("PCR_WG_CLIENT_CONF") or "/etc/pc-router/wg-client.conf"
+local VPN_DIR = os.getenv("PCR_VPN_DIR") or "/etc/pc-router/vpn"
+local VPN_POINTER = VPN_DIR .. "/current"
+local KILLSWITCH_NFT = os.getenv("PCR_KILLSWITCH_NFT") or "/etc/pc-router/pcrvpn-killswitch.nft"
+local UPDATE_BIN = os.getenv("PCR_UPDATE_BIN") or "/usr/sbin/pc-router-update"
+-- Очередь zapret: отдельная таблица inet (как Debian: tcp 80/443/8080/8443,
+-- udp 443/50000/50001 с клиентских интерфейсов в очередь 200).
+local ZAPRET_QUEUE_NFT = [[
+table inet pcrzapret {
+    chain forward {
+        type filter hook forward priority -200; policy accept;
+        iifname { "br-lan", "wg0", "tailscale0" } tcp dport { 80, 443, 8080, 8443 } queue to 200
+        iifname { "br-lan", "wg0", "tailscale0" } udp dport { 443, 50000, 50001 } queue to 200
+    }
+}
+]]
+-- Killswitch: клиентский трафик — только в туннель pcrvpn (или в свою LAN).
+local KILLSWITCH_NFT_TEXT = [[
+table inet pcrvpn {
+    chain forward {
+        type filter hook forward priority -100; policy drop;
+        iifname { "br-lan", "wg0", "tailscale0" } oifname "pcrvpn" accept
+        iifname { "br-lan", "wg0", "tailscale0" } oifname "br-lan" accept
+        iifname { "br-lan", "wg0", "tailscale0" } ct state established,related accept
+    }
+}
+]]
 local CFG_MASK = "••••••••"
 local CFG_MAX = 256 * 1024
 local CONTAINERS = { homeassistant = true, ["home-assistant"] = true, filebrowser = true,
@@ -48,6 +81,366 @@ local function tail(s, n)
   s = tostring(s or "")
   if #s > n then return string.sub(s, -n) end
   return s
+end
+
+local function write_text(path, content)
+  local f = io.open(path, "w")
+  if not f then return false end
+  f:write(content)
+  f:close()
+  return true
+end
+
+local function file_exists(path)
+  local f = io.open(path, "r")
+  if f then f:close() return true end
+  return false
+end
+
+local function chmod600(path) run("chmod 600 " .. sq(path)) end
+
+local function b64_decode(s)
+  if type(s) ~= "string" then return nil end
+  local function val(c)
+    local b = string.byte(c)
+    if b >= 65 and b <= 90 then return b - 65 end
+    if b >= 97 and b <= 122 then return b - 71 end
+    if b >= 48 and b <= 57 then return b + 4 end
+    if c == "+" then return 62 end
+    if c == "/" then return 63 end
+    return nil
+  end
+  local out, acc, nbits = {}, 0, 0
+  for i = 1, #s do
+    local c = string.sub(s, i, i)
+    local v = val(c)
+    if v ~= nil then
+      acc = acc * 64 + v
+      nbits = nbits + 6
+      if nbits >= 8 then
+        nbits = nbits - 8
+        out[#out + 1] = string.char(math.floor(acc / (2 ^ nbits)) % 256)
+        if nbits > 0 then acc = acc % (2 ^ nbits) else acc = 0 end
+      end
+    elseif c == "=" or string.match(c, "%s") then
+      -- завершающий '=' и пробелы игнорируем
+    else
+      return nil
+    end
+  end
+  return table.concat(out)
+end
+
+local function octal_num(s)
+  s = (s or ""):gsub("%z.*$", ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if s == "" then return 0 end
+  return tonumber(s, 8) or 0
+end
+
+local function tar_parse(data)
+  local entries = {}
+  local pos = 1
+  while pos + 511 <= #data do
+    local hdr = string.sub(data, pos, pos + 511)
+    if string.match(hdr, "^%z+$") then break end
+    local name = trim(string.gsub(string.sub(hdr, 1, 100), "%z.*$", ""))
+    local prefix = trim(string.gsub(string.sub(hdr, 346, 500), "%z.*$", ""))
+    if prefix ~= "" then name = prefix .. "/" .. name end
+    if name == "" then break end
+    local size = octal_num(string.sub(hdr, 125, 136))
+    local mode = octal_num(string.sub(hdr, 101, 108))
+    local tf = string.sub(hdr, 157, 157)
+    local body = ""
+    if size > 0 then body = string.sub(data, pos + 512, pos + 511 + size) end
+    entries[#entries + 1] = { name = name, size = size, mode = mode, typeflag = tf, data = body }
+    pos = pos + 512 + math.ceil(size / 512) * 512
+  end
+  return entries
+end
+
+local function gunzip_data(data)
+  local tmp = "/tmp/pcr-vpn-archive.gz"
+  local f = io.open(tmp, "wb")
+  if not f then return nil end
+  f:write(data)
+  f:close()
+  local ok, out = run("gzip -dc " .. sq(tmp))
+  run("rm -f " .. sq(tmp))
+  if not ok and (out == nil or out == "") then return nil end
+  return out
+end
+
+local function basename_of(p)
+  local b = string.match(tostring(p or ""):gsub("\\", "/"), "([^/]+)$")
+  return b or ""
+end
+
+local function ext_of(n)
+  return string.match(string.lower(n or ""), "%.([%w]+)$") or ""
+end
+
+local function sanitize_vpn_conf(text)
+  -- Убрать Pre/PostUp/PostDown/Table из WireGuard-конфига (как в Debian)
+  local drop = { preup = true, postup = true, predown = true, postdown = true, table = true }
+  local kept = {}
+  for line in string.gmatch(tostring(text or ""), "[^\n]*") do
+    local key = string.match(line, "^%s*([%w]+)%s*=")
+    if not (key and drop[string.lower(key)]) then
+      kept[#kept + 1] = (line:gsub("%s+$", ""))
+    end
+  end
+  local body = trim(table.concat(kept, "\n"))
+  if body ~= "" then body = body .. "\n" end
+  return body
+end
+
+local function wg_conf_complete(body)
+  local need = { interface = false, peer = false, privatekey = false, publickey = false,
+                 endpoint = false, allowedips = false, address = false }
+  for line in string.gmatch(tostring(body or ""), "[^\n]*") do
+    local s = trim(line)
+    if s == "[Interface]" then need.interface = true
+    elseif s == "[Peer]" then need.peer = true
+    else
+      local k = string.match(s, "^([%w]+)%s*=")
+      if k and need[string.lower(k)] ~= nil then need[string.lower(k)] = true end
+    end
+  end
+  local missing = {}
+  for k, v in pairs(need) do if not v then missing[#missing + 1] = k end end
+  table.sort(missing)
+  return #missing == 0, missing
+end
+
+local function wg_parse(text)
+  local iface, peer, cur = {}, nil, nil
+  for line in string.gmatch(tostring(text or ""), "[^\n]*") do
+    local s = trim(line)
+    if s == "[Interface]" then cur = iface
+    elseif s == "[Peer]" then
+      if peer == nil then peer = {} end
+      cur = peer
+    else
+      local k, v = string.match(s, "^([%w]+)%s*=%s*(.+)$")
+      if k and cur then cur[string.lower(k)] = trim(v) end
+    end
+  end
+  return iface, peer or {}
+end
+
+local function split_csv(s)
+  local out = {}
+  for part in string.gmatch(tostring(s or ""), "([^,]+)") do
+    local v = trim(part)
+    if v ~= "" then out[#out + 1] = v end
+  end
+  return out
+end
+
+local function apply_wg_client(clean)
+  -- WireGuard-конфиг -> UCI-интерфейс pcrvpn + пир (как wg-клиент в LuCI)
+  local I, P = wg_parse(clean)
+  if not I.privatekey or not P.publickey then
+    return { ok = false, output = "в конфиге нет PrivateKey/PublicKey" }
+  end
+  uci:delete("network", "pcrvpn")
+  uci:delete("network", "wg_pcrvpn")
+  local iface_opts = { proto = "wireguard", private_key = I.privatekey }
+  local addrs = split_csv(I.address)
+  if #addrs > 0 then iface_opts.addresses = addrs end
+  if I.mtu and I.mtu ~= "" then iface_opts.mtu = I.mtu end
+  if I.dns and I.dns ~= "" then iface_opts.dns = split_csv(I.dns) end
+  uci:section("network", "pcrvpn", "interface", iface_opts)
+  local peer_opts = { interface = "pcrvpn", public_key = P.publickey,
+                      persistent_keepalive = P.persistentkeepalive or "25" }
+  if peer_opts.persistent_keepalive == "" then peer_opts.persistent_keepalive = "25" end
+  if P.endpoint and P.endpoint ~= "" then
+    local host, port = string.match(P.endpoint, "^%[(.+)%]:(%d+)$")
+    if not host then host, port = string.match(P.endpoint, "^(.+):(%d+)$") end
+    if host then
+      peer_opts.endpoint_host = host
+      peer_opts.endpoint_port = port
+    else
+      peer_opts.endpoint_host = P.endpoint
+    end
+  end
+  local allowed = split_csv(P.allowedips)
+  if #allowed > 0 then peer_opts.allowed_ips = allowed end
+  if P.presharedkey and P.presharedkey ~= "" then peer_opts.preshared_key = P.presharedkey end
+  uci:section("network", "wg_pcrvpn", "wireguard_pcrvpn", peer_opts)
+  uci:commit("network")
+  return { ok = true, output = "WireGuard-клиент pcrvpn настроен (UCI network.pcrvpn)" }
+end
+
+local function vpn_pointer_write(kind, path, args)
+  run("mkdir -p " .. sq(VPN_DIR))
+  return write_text(VPN_POINTER, kind .. "\n" .. (path or "") .. "\n" .. (args or "") .. "\n")
+end
+
+local function vpn_pointer_read()
+  local c = read_file(VPN_POINTER)
+  if not c then return nil end
+  local lines = {}
+  for l in string.gmatch(c, "[^\n]*") do lines[#lines + 1] = trim(l) end
+  if lines[1] and lines[1] ~= "" then
+    return { kind = lines[1], path = lines[2] or "", args = lines[3] or "" }
+  end
+  return nil
+end
+
+local ARCHIVE_MAX = 32 * 1024 * 1024
+local ARCHIVE_MAX_MEMBER = 64 * 1024 * 1024
+local ARCHIVE_MAX_MEMBERS = 200
+
+local function entry_names(list)
+  local out = {}
+  for _, e in ipairs(list) do out[#out + 1] = e.name end
+  return out
+end
+
+local function install_vpn_archive(data)
+  -- Установка VPN из .tar.gz провайдера (зеркало Debian install_vpn_archive):
+  -- WG-конфиг -> туннель pcrvpn; OVPN -> сервис openvpn; иначе лучший бинарник.
+  if #data > ARCHIVE_MAX then return false, { error = "архив больше 32 МБ" } end
+  local tar = data
+  if string.byte(data, 1) == 31 and string.byte(data, 2) == 139 then
+    tar = gunzip_data(data)
+    if not tar then return false, { error = "не удалось распаковать gzip" } end
+  end
+  local entries = tar_parse(tar)
+  if #entries == 0 then return false, { error = "не tar-архив (.tar.gz) или архив пуст" } end
+  if #entries > ARCHIVE_MAX_MEMBERS then return false, { error = "в архиве больше 200 файлов" } end
+  local wg, ovpn, bins, scripts, units = {}, {}, {}, {}, {}
+  local certs, texts = {}, {}
+  local function is_exec(mode)
+    return (mode % 2 == 1) or (math.floor(mode / 8) % 2 == 1) or (math.floor(mode / 64) % 2 == 1)
+  end
+  for _, e in ipairs(entries) do
+    local n = e.name
+    if string.sub(n, 1, 1) == "/" or string.find(n, "..", 1, true) then
+      return false, { error = "небезопасный путь в архиве: " .. n }
+    end
+    if e.typeflag == "1" or e.typeflag == "2" then
+      return false, { error = "ссылки в архиве запрещены: " .. n }
+    end
+    if e.typeflag == "0" or e.typeflag == "" or e.typeflag == "\0" then
+      if e.size > ARCHIVE_MAX_MEMBER then
+        return false, { error = "файл в архиве больше 64 МБ: " .. n }
+      end
+      local ext = ext_of(n)
+      local base = basename_of(n)
+      if ext == "conf" and e.size <= 256 * 1024 and (wg_conf_complete(e.data)) then
+        wg[#wg + 1] = e
+      elseif ext == "ovpn" and e.size <= 1024 * 1024 then
+        ovpn[#ovpn + 1] = e
+      elseif ext == "crt" or ext == "key" or ext == "pem" or ext == "ca"
+          or ext == "cert" or ext == "p12" then
+        if e.size <= 256 * 1024 then certs[base] = e end
+      elseif ext == "sh" then
+        scripts[#scripts + 1] = n
+      elseif ext == "service" then
+        units[#units + 1] = n
+      elseif ext == "args" or ext == "txt" then
+        if e.size <= 64 * 1024 then texts[base] = e.data end
+      elseif is_exec(e.mode) then
+        bins[#bins + 1] = e
+      end
+    end
+  end
+  if #wg == 0 and #ovpn == 0 and #bins == 0 then
+    local seen = {}
+    if #wg > 0 then seen[#seen + 1] = "WG: " .. table.concat(entry_names(wg), ",") end
+    if #ovpn > 0 then seen[#seen + 1] = "OVPN: " .. table.concat(entry_names(ovpn), ",") end
+    if #bins > 0 then seen[#seen + 1] = "бинарники: " .. table.concat(entry_names(bins), ",") end
+    if #scripts > 0 then seen[#seen + 1] = "скрипты: " .. table.concat(scripts, ",") end
+    if #units > 0 then seen[#seen + 1] = "юниты: " .. table.concat(units, ",") end
+    local suffix = #seen > 0 and (" Найдено: " .. table.concat(seen, "; ")) or " (пусто)"
+    return false, { error = "в архиве нет ни WireGuard-конфига, ни OpenVPN-конфига, ни исполняемого бинарника." .. suffix }
+  end
+  local report = { found = { wireguard = entry_names(wg), openvpn = entry_names(ovpn),
+                             binaries = entry_names(bins), scripts = scripts, units = units },
+                   installed = {} }
+  if #wg > 0 then
+    table.sort(wg, function(a, b) return a.name < b.name end)
+    local e = wg[1]
+    run("mkdir -p /etc/pc-router")
+    local clean = sanitize_vpn_conf(e.data)
+    write_text(WG_CLIENT_CONF, clean)
+    chmod600(WG_CLIENT_CONF)
+    local res = apply_wg_client(clean)
+    vpn_pointer_write("wireguard", WG_CLIENT_CONF, "")
+    local ok, out = run("/etc/init.d/pc-router-vpn enable; /etc/init.d/pc-router-vpn restart; ifup pcrvpn")
+    report.installed[#report.installed + 1] = {
+      type = "wireguard", file = e.name, ok = (res.ok and ok) or false,
+      output = tail((res.output or "") .. " " .. (out or ""), 300) }
+  end
+  if #ovpn > 0 then
+    table.sort(ovpn, function(a, b) return a.name < b.name end)
+    local e = ovpn[1]
+    run("mkdir -p " .. sq(VPN_DIR))
+    local path = VPN_DIR .. "/" .. basename_of(e.name)
+    write_text(path, e.data)
+    for cname, ce in pairs(certs) do write_text(VPN_DIR .. "/" .. cname, ce.data) end
+    vpn_pointer_write("openvpn", path, "")
+    local ok, out = run("/etc/init.d/pc-router-vpn enable; /etc/init.d/pc-router-vpn restart")
+    report.installed[#report.installed + 1] = {
+      type = "openvpn", file = e.name, ok = ok, output = tail(out, 400) }
+  elseif #bins > 0 then
+    local function score(n)
+      n = string.lower(n)
+      if string.find(n, "client") then return 0 end
+      if string.find(n, "vpn") then return 1 end
+      return 2
+    end
+    table.sort(bins, function(a, b)
+      local sa, sb = score(a.name), score(b.name)
+      if sa ~= sb then return sa < sb end
+      return a.size > b.size
+    end)
+    local e = bins[1]
+    run("mkdir -p " .. sq(VPN_DIR))
+    local base = basename_of(e.name)
+    local path = VPN_DIR .. "/" .. base
+    write_text(path, e.data)
+    run("chmod 755 " .. sq(path))
+    local args_text = texts[base .. ".args"] or texts["args.txt"]
+    if not args_text then
+      for k in pairs(texts) do
+        if ext_of(k) == "args" then args_text = texts[k] break end
+      end
+    end
+    local argspath = ""
+    if args_text and trim(args_text) ~= "" then
+      argspath = VPN_DIR .. "/" .. base .. ".args"
+      write_text(argspath, args_text)
+    end
+    vpn_pointer_write("binary", path, argspath)
+    local ok, out = run("/etc/init.d/pc-router-vpn enable; /etc/init.d/pc-router-vpn restart")
+    report.installed[#report.installed + 1] = {
+      type = "binary", file = e.name, ok = ok, output = tail(out, 300) }
+  end
+  if #scripts > 0 then
+    report.note_scripts = "В архиве есть скрипты (" .. table.concat(scripts, ",")
+      .. ") — автоматически они НЕ запускаются (безопасность). Если провайдер требует именно их, выполните установку вручную по SSH."
+  end
+  if #units > 0 then
+    report.note_units = "В архиве есть systemd-юниты (" .. table.concat(units, ",")
+      .. ") — автоматически не ставятся; панель сгенерировала свой сервис под фактический бинарник/конфиг."
+  end
+  return true, { report = report }
+end
+
+local function build_tag()
+  local bi = read_file(BUILD_INFO) or ""
+  return trim(string.match(bi, "BUILD_TAG=([^\n]*)") or "")
+end
+
+local function update_check_data()
+  local cur = build_tag()
+  local _, out = run(UPDATE_BIN .. " --check")
+  local latest = string.match(out or "", "Последний релиз:%s*(%S+)") or ""
+  local avail = latest ~= "" and cur ~= "" and latest ~= cur
+  return cur, latest, avail
 end
 
 local function ipv4_parts(s)
@@ -208,12 +601,21 @@ local function eff_settings()
     end
   end)
   st.blocked_macs = blocked
-  -- Чего на OpenWrt нет — как у Debian-панели, только нули/пусто
-  st.zapret_installed = false
-  st.zapret_args = ""
-  st.zapret_queue = false
-  st.vpn_client = { enabled = false }
-  st.vpn_killswitch = false
+  -- Zapret и VPN-клиент: как в Debian-профиле (init-скрипты + UCI pcrvpn)
+  st.zapret_installed = file_exists(ZAPRET_BIN)
+  st.zapret_args = read_file(ZAPRET_ARGS_FILE) or ""
+  st.zapret_queue = file_exists(ZAPRET_NFT)
+  local ptr = vpn_pointer_read()
+  local vpn_up = trim(read_file("/sys/class/net/pcrvpn/operstate") or "") == "up"
+  if not vpn_up and ptr and ptr.kind == "openvpn" then
+    vpn_up = run("pidof openvpn >/dev/null 2>&1")
+  elseif not vpn_up and ptr and ptr.kind == "binary" and ptr.path ~= "" then
+    vpn_up = run("pidof " .. sq(basename_of(ptr.path)) .. " >/dev/null 2>&1")
+  end
+  st.vpn_client = { enabled = file_exists(WG_CLIENT_CONF) or ptr ~= nil
+                      or uget("network", "pcrvpn", "proto") ~= nil,
+                    up = vpn_up, iface = "pcrvpn" }
+  st.vpn_killswitch = file_exists(KILLSWITCH_NFT)
   local ts = false
   local env = read_file(ENV_FILE) or ""
   if string.match(env, "ENABLE_TAILSCALE='?1'?") then ts = true end
@@ -375,6 +777,29 @@ local function validate_settings(st)
   if st.hostname ~= nil and st.hostname ~= "" then
     if not string.match(tostring(st.hostname), "^[%w][%w%-_%.]*$") or #tostring(st.hostname) > 63 then
       bad("hostname", "некорректное имя хоста")
+    end
+  end
+  if st.zapret_args ~= nil and st.zapret_args ~= "" then
+    if type(st.zapret_args) ~= "string" or string.find(st.zapret_args, "\0", 1, true)
+       or #st.zapret_args > 8192 then
+      bad("zapret_args", "стратегия: текст до 8192 символов без NUL")
+    end
+  end
+  if st.zapret_queue == true and not file_exists(ZAPRET_BIN) then
+    bad("zapret_queue", "zapret не собран в образе (nfqws отсутствует)")
+  end
+  if st.vpn_conf ~= nil and trim(tostring(st.vpn_conf)) ~= "" then
+    local complete, missing = wg_conf_complete(tostring(st.vpn_conf))
+    if not complete then
+      bad("vpn_conf", "не WireGuard-конфиг: не хватает строк " .. table.concat(missing, ", "))
+    end
+  end
+  if st.killswitch == true then
+    local installed = file_exists(WG_CLIENT_CONF) or vpn_pointer_read() ~= nil
+      or uget("network", "pcrvpn", "proto") ~= nil
+      or (st.vpn_conf ~= nil and trim(tostring(st.vpn_conf)) ~= "")
+    if not installed then
+      bad("killswitch", "VPN-клиент не установлен (нет конфига pcrvpn)")
     end
   end
   return errs
@@ -547,6 +972,69 @@ local function apply_settings(st)
     end
     uci:commit("system")
     applied.system = { ok = true, output = "имя хоста/часовой пояс применятся после перезагрузки или reload" }
+  end
+  -- Zapret: аргументы nfqws + очередь 200 (таблица pcrzapret, init pc-router-zapret)
+  local zapret_args_changed = false
+  if st.zapret_args ~= nil and st.zapret_args ~= "" then
+    run("mkdir -p /etc/zapret")
+    write_text(ZAPRET_ARGS_FILE, trim(st.zapret_args) .. "\n")
+    zapret_args_changed = true
+  end
+  if st.zapret_queue ~= nil then
+    if st.zapret_queue then
+      run("mkdir -p /etc/zapret")
+      write_text(ZAPRET_NFT, ZAPRET_QUEUE_NFT)
+      local ok, out = run("/etc/init.d/pc-router-zapret enable; /etc/init.d/pc-router-zapret restart")
+      applied.zapret = { ok = ok, output = tail(out, 400) }
+    else
+      run("/etc/init.d/pc-router-zapret stop 2>/dev/null; /etc/init.d/pc-router-zapret disable 2>/dev/null; rm -f "
+          .. sq(ZAPRET_NFT) .. "; nft delete table inet pcrzapret 2>/dev/null")
+      applied.zapret = { ok = true, output = "очередь zapret выключена" }
+    end
+  elseif zapret_args_changed then
+    local ok, out = run("/etc/init.d/pc-router-zapret restart")
+    applied.zapret = { ok = ok, output = tail(out, 400) }
+  end
+  -- VPN-клиент: WireGuard-конфиг -> UCI pcrvpn; killswitch — таблица pcrvpn
+  local vpn_conf_applied = false
+  if st.vpn_conf ~= nil and trim(tostring(st.vpn_conf)) ~= "" then
+    local clean = sanitize_vpn_conf(st.vpn_conf)
+    run("mkdir -p /etc/pc-router")
+    write_text(WG_CLIENT_CONF, clean)
+    chmod600(WG_CLIENT_CONF)
+    local res = apply_wg_client(clean)
+    vpn_pointer_write("wireguard", WG_CLIENT_CONF, "")
+    applied.vpn = res
+    vpn_conf_applied = res.ok
+  end
+  if st.killswitch ~= nil then
+    if st.killswitch then
+      run("mkdir -p /etc/pc-router")
+      write_text(KILLSWITCH_NFT, KILLSWITCH_NFT_TEXT)
+      local ok, out = run("/etc/init.d/pc-router-vpn enable 2>/dev/null; nft -f " .. sq(KILLSWITCH_NFT))
+      applied.killswitch = { ok = ok, output = tail(out, 400) }
+    else
+      run("rm -f " .. sq(KILLSWITCH_NFT) .. "; nft delete table inet pcrvpn 2>/dev/null")
+      applied.killswitch = { ok = true, output = "killswitch выключен" }
+    end
+  end
+  if st.vpn_enabled ~= nil then
+    if st.vpn_enabled then
+      local ptr = vpn_pointer_read()
+      if ptr and ptr.kind ~= "wireguard" and ptr.kind ~= "" then
+        local ok, out = run("/etc/init.d/pc-router-vpn enable; /etc/init.d/pc-router-vpn restart")
+        applied.vpn_service = { ok = ok, output = tail(out, 400) }
+      else
+        local ok, out = run("ifup pcrvpn")
+        applied.vpn_service = { ok = ok, output = tail(out, 400) }
+      end
+    else
+      run("ifdown pcrvpn 2>/dev/null; /etc/init.d/pc-router-vpn stop 2>/dev/null")
+      applied.vpn_service = { ok = true, output = "VPN-клиент остановлен" }
+    end
+  elseif vpn_conf_applied then
+    local ok, out = run("ifdown pcrvpn 2>/dev/null; ifup pcrvpn")
+    applied.vpn_service = { ok = ok, output = tail(out, 400) }
   end
   -- Tailscale (вкл/выкл) — best effort через init-скрипт профиля
   if st.tailscale_enabled ~= nil then
@@ -850,19 +1338,37 @@ elseif route == "/api/network" and method == "POST" then
   local code, payload = handle_action(body or {})
   respond(code, payload)
 elseif route == "/api/update-check" and method == "GET" then
-  local tag = ""
-  local bi = read_file(BUILD_INFO) or ""
-  tag = string.match(bi, "BUILD_TAG=([^\n]*)") or ""
-  respond(200, { ok = true, update_available = false, current = tag, latest = tag,
-                 note = "На OpenWrt обновление: pc-router-update --system" })
+  local cur, latest, avail = update_check_data()
+  respond(200, { ok = true, current = cur, latest = latest ~= "" and latest or cur,
+                 update_available = avail })
 elseif route == "/api/update" and method == "POST" then
-  respond(400, { ok = false, error = "На OpenWrt обновление выполняется командой pc-router-update --system (по SSH)" })
+  local cur, latest = update_check_data()
+  local ok, out = run(UPDATE_BIN .. " --system --yes")
+  if ok then
+    respond(200, { ok = true, from = cur, to = latest, output = tail(out, 600) })
+  else
+    respond(200, { ok = false, step = "system", from = cur, to = latest,
+                   error = "pc-router-update --system не выполнился (см. output)",
+                   output = tail(out, 600) })
+  end
 elseif route == "/api/system-command" and method == "GET" then
-  respond(200, { ok = true, command = "",
-                 notes = "На OpenWrt обновление системы: pc-router-update --system" })
+  respond(200, { ok = true, command = "pc-router-update --system",
+                 notes = { "Обновление с GitHub: скачает образ релиза, проверит sha256, сделает бэкап Home Assistant и выполнит sysupgrade; устройство перезагрузится.",
+                           "Конфиги, пароли WiFi/root и данные хранилища (Home Assistant) сохраняются.",
+                           "Команда выполняется по SSH (root); страница панели: http://192.168.5.1/pc-router.html" } })
 elseif route == "/api/vpn-archive" and method == "POST" then
-  respond(400, { ok = false,
-                 error = "Загрузка VPN-архива доступна в Debian-профиле; здесь настройте WireGuard в LuCI или файлом pcrvpn в карточках конфигов" })
+  local b64 = type(body) == "table" and body.archive_b64 or nil
+  local data = b64 and b64_decode(b64) or nil
+  if not data then
+    respond(400, { ok = false, error = "невалидные данные архива (base64)" })
+  else
+    local ok, payload = install_vpn_archive(data)
+    if ok then
+      respond(200, { ok = true, report = payload.report })
+    else
+      respond(400, { ok = false, error = payload.error })
+    end
+  end
 else
   respond(404, { ok = false, error = "неизвестный маршрут: " .. route })
 end

@@ -1,0 +1,27 @@
+#!/bin/sh /etc/rc.common
+# PC-router: Zapret (nfqws, DPI desync) на OpenWrt.
+# Зеркалит Debian-профиль: стратегия — /etc/zapret/nfqws.args (подключается
+# через @args), очередь 200, правила — таблица inet pcrzapret
+# (/etc/zapret/pc-router-queue.nft), своя таблица nft не затирается fw4.
+START=94
+STOP=10
+USE_PROCD=1
+
+start_service() {
+	[ -x /opt/zapret/nfqws ] || { logger -t pc-router-zapret "nfqws не найден в /opt/zapret — zapret не запущен"; return 1; }
+	# Правила очереди — отдельная таблица (переживает перезагрузки fw4);
+	# файл правил ставит панель только при включённом чекбоксе очереди.
+	if [ -f /etc/zapret/pc-router-queue.nft ]; then
+		nft -f /etc/zapret/pc-router-queue.nft 2>/dev/null || logger -t pc-router-zapret "не удалось применить правила очереди"
+	fi
+	procd_open_instance
+	procd_set_param command /opt/zapret/nfqws --qnum=200 @/etc/zapret/nfqws.args
+	procd_set_param respawn 3600 5 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+stop_service() {
+	nft delete table inet pcrzapret 2>/dev/null || true
+}

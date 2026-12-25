@@ -59,6 +59,9 @@ fi
 # --- 3b. Веб-панель: CGI для /cgi-bin/pc-router-status.cgi в uhttpd ----------
 if uci -q get uhttpd.main >/dev/null 2>&1; then
     uci -q set uhttpd.main.cgi_prefix='/cgi-bin' 2>/dev/null || true
+    # ubus через uhttpd: нужен теме Proton2025 (LuCI RPC без отдельной страницы)
+    uci -q set uhttpd.main.ubus_prefix='/ubus' 2>/dev/null || true
+    uci -q set uhttpd.main.ubus_socket='/var/run/ubus/ubus.sock' 2>/dev/null || true
     # add_list не обязан быть идемпотентным на всех версиях — проверяем наличие
     if ! uci -q show uhttpd.main.interpreter 2>/dev/null | grep -q "cgi=/bin/sh"; then
         uci add_list uhttpd.main.interpreter='.cgi=/bin/sh' 2>/dev/null || true
