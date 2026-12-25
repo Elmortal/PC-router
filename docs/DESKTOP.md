@@ -68,8 +68,28 @@ sudo AP_SSID=PC-Router AP_PASSWORD='ваш-пароль-wifi' \
   Этот каталог и нужно включать в бэкап системы рядом с конфигом HA.
 | Панель управления | `scripts/debian-desktop/pc-router-panel.py` на порту 80 — та же страница и JSON, что в OpenWrt-профиле |
 | VPN | WireGuard тем же `pc-router-vpn` (файловый бэкенд: `/etc/wireguard/wg0.conf`, `wg-quick@wg0`) |
+| Zapret (DPI-desync) | Опция установщика `ENABLE_ZAPRET=1`: nfqws + очередь в nftables для трафика клиентов (см. ниже) |
 | Удалённый доступ без публичного IP | **Tailscale включён по умолчанию** (бесплатно, без карты; вход по ссылке из вывода установщика или автоматически при `TAILSCALE_AUTHKEY=...`; выключение — `ENABLE_TAILSCALE=0`), плюс frp на своём VPS (`FRP_SERVER_ADDR=...`) и Cloudflare Tunnel (токен или локальный) — см. REMOTE_ACCESS.md |
 | Обновления | `apt update && apt upgrade`; HA — `docker pull` + перезапуск юнитов; панель — `git pull` и `systemctl restart pc-router-panel` |
+
+### VPN и Zapret на этом профиле
+
+- **VPN-сервер уже встроен**: WireGuard (`sudo /usr/local/sbin/pc-router-vpn add-client phone`
+  печатает конфиг для телефона), плюс Tailscale по умолчанию — доступ к HA/панели/LAN
+  извне без белого IP. Сторонние VPN-клиенты (wireguard/openvpn и т.п.) ставятся обычным
+  `apt` — это обычный Debian, ограничений нет.
+- **Zapret (nfqws)**: при установке с `ENABLE_ZAPRET=1` установщик скачает бинарник с GitHub
+  (bol-van/zapret, реф. `ZAPRET_VERSION=master`), положит его в `/opt/zapret/nfqws`, добавит
+  в nftables очередь 200 **только для форвард-трафика клиентов** (LAN/AP/WireGuard →
+  интернет; собственный трафик роутера, включая tailscaled, zapret не трогает) и поднимет
+  сервис `pc-router-zapret`. Стратегия по умолчанию — базовая (fake + split/multisplit);
+  своя задаётся `ZAPRET_ARGS='...'` при установке или правкой `/etc/zapret/nfqws.args` с
+  последующим `systemctl restart pc-router-zapret` (повторный запуск установщика ручную
+  стратегию не затирает). Проверка: `systemctl status pc-router-zapret`,
+  `nft list table ip pcrouter`, клиенты на своих устройствах видят эффект без настроек.
+  Если бинарник не скачался — queue-правил не будет и интернет клиентов не пострадает.
+- В OpenWrt-профиле Zapret **не встроен** (нужны nfqws и nfqueue в ядре образа) —
+  для Zapret используйте этот Debian-профиль.
 
 ### Ограничения (честно)
 

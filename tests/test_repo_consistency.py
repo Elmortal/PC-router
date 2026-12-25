@@ -699,6 +699,8 @@ class TestDebianDesktopProfile(unittest.TestCase):
                        "WIFI_COUNTRY", "phy80211", '"tailscale0"', "sta_ch",
                        "UNMANAGED_LIST", "redact_secrets", "AP_PASSWORD длиной",
                        'ENABLE_TAILSCALE="${ENABLE_TAILSCALE:-1}"', "по умолчанию включён",
+                       "ENABLE_ZAPRET", "queue to 200", "pc-router-zapret.service",
+                       "/opt/zapret/nfqws", "ZAPRET_ARGS", "--dpi-desync",
                        "systemd_escape", "cf_arch", "restart pc-router-panel.service",
                        "passwd -S"):
             self.assertIn(needle, text)
@@ -710,6 +712,8 @@ class TestDebianDesktopProfile(unittest.TestCase):
         text = doc.read_text()
         self.assertIn("OpenWrt", text)
         self.assertIn("KDE", text)
+        self.assertIn("Zapret", text)
+        self.assertIn("ENABLE_ZAPRET=1", text)
 
     def test_panel_build_status_shape(self):
         import importlib.util as _iu
@@ -951,6 +955,18 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         self.assertEqual(r0.returncode, 0, r0.stdout + r0.stderr)
         self.assertNotIn("tailscale up", r0.stdout)
         self.assertIn("выключен (ENABLE_TAILSCALE=0)", r0.stdout)
+
+    def test_desktop_zapret_opt_in_queue_rules(self):
+        r = run(["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"],
+                env={"ENABLE_ZAPRET": "1"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("queue to 200", r.stdout)
+        self.assertIn("pc-router-zapret.service", r.stdout)
+        self.assertIn("/opt/zapret/nfqws", r.stdout)
+        r0 = run(["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"])
+        self.assertEqual(r0.returncode, 0, r0.stdout + r0.stderr)
+        self.assertNotIn("queue to 200", r0.stdout)
+        self.assertNotIn("pc-router-zapret.service", r0.stdout)
 
     def test_panel_lan_ip_env_preferred(self):
         mod = self._load_panel()
