@@ -18,7 +18,9 @@
 #     (scripts/debian-desktop/pc-router-panel.py, порт 80);
 #   * релей по выбору: frp на вашем VPS (FRP_SERVER_ADDR), Cloudflare Tunnel
 #     (токен или локальный). Tailscale включён по умолчанию (бесплатно, без
-#     карты): ENABLE_TAILSCALE=0 — выключить, TAILSCALE_AUTHKEY — автовход.
+#     карты): ENABLE_TAILSCALE=0 — выключить, TAILSCALE_AUTHKEY — автовход;
+#   * Zapret (nfqws) опционально: ENABLE_ZAPRET=1 — очередь в nftables только
+#     для форвард-трафика клиентов (LAN/AP/WireGuard), стратегия — ZAPRET_ARGS.
 #
 # Запуск на целевом ПК (Debian 12 или новее, Ubuntu 24.04+):
 #   sudo AP_SSID=PC-Router AP_PASSWORD=... UPLINK_SSID=MainRouter UPLINK_PASSWORD=... \
@@ -68,6 +70,11 @@ CLOUDFLARE_PANEL_DOMAIN="${CLOUDFLARE_PANEL_DOMAIN:-}"
 ENABLE_TAILSCALE="${ENABLE_TAILSCALE:-1}"
 TAILSCALE_AUTHKEY="${TAILSCALE_AUTHKEY:-}"
 TAILSCALE_HOSTNAME="${TAILSCALE_HOSTNAME:-pc-router}"
+# Zapret (DPI-desync nfqws): выключен по умолчанию, бинарник качается с GitHub
+# (форк bol-van/zapret), ZAPRET_ARGS — своя стратегия одной строкой.
+ENABLE_ZAPRET="${ENABLE_ZAPRET:-0}"
+ZAPRET_VERSION="${ZAPRET_VERSION:-master}"
+ZAPRET_ARGS="${ZAPRET_ARGS:-}"
 PANEL_DIR="/opt/pc-router"
 LAN_PREFIX="$(printf '%s' "$LAN_IP" | cut -d. -f1-3)"
 while [ "$STORAGE_PATH" != "/" ]; do
@@ -112,6 +119,7 @@ esac
 [ "$(printf '%s' "$LAN_IP" | awk -F. '{print NF}')" = "4" ] || die "LAN_IP='$LAN_IP' — не IPv4-адрес"
 [ "$LAN_NETMASK" = "255.255.255.0" ] || die "LAN_NETMASK='$LAN_NETMASK': десктопный профиль рассчитан на /24 (255.255.255.0)"
 case "$ENABLE_TAILSCALE" in 0|1) ;; *) die "ENABLE_TAILSCALE='$ENABLE_TAILSCALE' должен быть 0 или 1" ;; esac
+case "$ENABLE_ZAPRET" in 0|1) ;; *) die "ENABLE_ZAPRET='$ENABLE_ZAPRET' должен быть 0 или 1" ;; esac
 WIFI_COUNTRY="$(printf '%s' "$WIFI_COUNTRY" | tr '[:lower:]' '[:upper:]')"
 case "$WIFI_COUNTRY" in
     [A-Z][A-Z]) ;;
@@ -257,6 +265,78 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 EOF
 
+# ── 3b. Zapret (nfqws) — опционально (ENABLE_ZAPRET=1) ───────────────────────
+# Бинарник ставим ДО генерации файрвола: правила queue в nftables добавляем
+# только если nfqws реально встал, иначе пакеты уйдут в несуществующую очередь
+# и интернет клиентов ляжет. Очередь — только forward (клиенты LAN/AP/WG/
+# Tailscale-подсети), собственный трафик роутера zapret не трогает.
+ZAPRET_OK=0
+ZAPRET_NFT=""
+if [ "$ENABLE_ZAPRET" = "1" ]; then
+    log "[3b/9] Zapret (nfqws): получение бинарника (реф. $ZAPRET_VERSION)"
+    case "$ZAPRET_VERSION" in
+        master|main) ZAPRET_REF="heads/$ZAPRET_VERSION" ;;
+        *) ZAPRET_REF="tags/$ZAPRET_VERSION" ;;
+    esac
+    zapret_arch="$(uname -m)"
+    case "$zapret_arch" in x86_64) zapret_arch="linux-x64" ;; aarch64|arm64) zapret_arch="linux-arm64" ;; *) zapret_arch="linux-x64" ;; esac
+    if run curl -fsSL -o /tmp/zapret.tar.gz "https://github.com/bol-van/zapret/archive/refs/$ZAPRET_REF.tar.gz" \
+       && run tar -xzf /tmp/zapret.tar.gz -C /tmp; then
+        if [ "$DRY_RUN" = "1" ]; then
+            echo "+ install -m 0755 /tmp/zapret-*/binaries/$zapret_arch/nfqws /opt/zapret/nfqws"
+            ZAPRET_OK=1
+        else
+            ZAPRET_SRC_DIR=""
+            for _zd in /tmp/zapret-*; do
+                [ -d "$_zd/binaries" ] && { ZAPRET_SRC_DIR="$_zd"; break; }
+            done
+            ZAPRET_BIN=""
+            for _cand in nfqws nfqws2; do
+                if [ -n "$ZAPRET_SRC_DIR" ] && [ -f "$ZAPRET_SRC_DIR/binaries/$zapret_arch/$_cand" ]; then
+                    ZAPRET_BIN="$_cand"; break
+                fi
+            done
+            if [ -n "$ZAPRET_BIN" ]; then
+                run mkdir -p /opt/zapret
+                run install -m 0755 "$ZAPRET_SRC_DIR/binaries/$zapret_arch/$ZAPRET_BIN" /opt/zapret/nfqws
+                [ -d "$ZAPRET_SRC_DIR/lists" ] && run cp -a "$ZAPRET_SRC_DIR/lists" /opt/zapret/lists || true
+                [ -x /opt/zapret/nfqws ] && ZAPRET_OK=1
+            fi
+        fi
+    fi
+    if [ "$ZAPRET_OK" = "1" ]; then
+        ZAPRET_NFT="        iifname { \"$LAN_IF\", \"$AP_IFACE\", \"wg0\", \"tailscale0\" } oifname \"$UPLINK_IF\" tcp dport { 80, 443, 8080, 8443 } queue to 200
+        iifname { \"$LAN_IF\", \"$AP_IFACE\", \"wg0\", \"tailscale0\" } oifname \"$UPLINK_IF\" udp dport { 443, 50000, 50001 } queue to 200"
+        # Стратегию не перезаписываем при повторном запуске, если пользователь
+        # настроил /etc/zapret/nfqws.args вручную (явный ZAPRET_ARGS — перезаписывает).
+        if [ -n "$ZAPRET_ARGS" ] || [ ! -f /etc/zapret/nfqws.args ]; then
+            ZAPRET_DEFAULT_ARGS="--filter-tcp=80 --dpi-desync=fake,split2 --dpi-desync-autottl=2 --dpi-desync-fooling=md5sig --filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-seqovl=652 --dpi-desync-fooling=md5sig --dpi-desync-fake-tls-mod=none --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fooling=md5sig --filter-udp=50000-50010 --dpi-desync=fake --dpi-desync-delay=2"
+            write_file /etc/zapret/nfqws.args <<EOF2
+${ZAPRET_ARGS:-$ZAPRET_DEFAULT_ARGS}
+EOF2
+        fi
+        write_file /etc/systemd/system/pc-router-zapret.service <<EOF
+[Unit]
+Description=PC-router Zapret (nfqws DPI desync, queue 200)
+After=network-online.target pc-router-firewall.service
+Wants=network-online.target
+Requires=pc-router-firewall.service
+
+[Service]
+ExecStart=/opt/zapret/nfqws --qnum=200 @/etc/zapret/nfqws.args
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        run systemctl enable pc-router-zapret.service
+        run systemctl restart pc-router-zapret.service || log "ВНИМАНИЕ: zapret не запустился — см. journalctl -u pc-router-zapret -n 20; стратегия: /etc/zapret/nfqws.args"
+    else
+        log "ВНИМАНИЕ: Zapret не установлен (скачивание/бинарник недоступны) — правила queue НЕ добавляю, интернет клиентов не страдает. Позже повторите установку с ENABLE_ZAPRET=1."
+    fi
+fi
+
 # ── 4. Файрвол/NAT (nftables) ─────────────────────────────────────────────────
 log "[4/9] nftables: NAT на $UPLINK_IF, форвард из LAN/AP/VPN"
 write_file /etc/nftables.d/pc-router.nft <<EOF
@@ -268,6 +348,7 @@ table ip pcrouter {
     chain forward {
         type filter hook forward priority 0; policy drop;
         ct state established,related accept
+$ZAPRET_NFT
         iifname { "$LAN_IF", "$AP_IFACE", "wg0", "tailscale0" } accept
     }
     chain input {
@@ -587,6 +668,9 @@ echo "  Панель:      http://$LAN_IP/pc-router.html (и на самом м�
 echo "  LuCI нет:    настройки сети — KDE NetworkManager + файлы в /etc (см. docs/DESKTOP.md)"
 echo "  HA:          http://$LAN_IP:8123   Файлы: http://$LAN_IP:8082"
 echo "  VPN:         pc-router-vpn add-client phone (конфиг для телефона)"
+if [ "$ENABLE_ZAPRET" = "1" ]; then
+    echo "  Zapret:      systemctl status pc-router-zapret; стратегия — /etc/zapret/nfqws.args (своя — ZAPRET_ARGS при установке)"
+fi
 if [ -n "$FRP_SERVER_ADDR" ]; then
     echo "  Релей frp:   HA http://$FRP_SERVER_ADDR:$FRP_REMOTE_HA_PORT · панель http://$FRP_SERVER_ADDR:$FRP_REMOTE_PANEL_PORT"
 fi
