@@ -12,6 +12,13 @@
 PCR_WG_CONF_FILE, PC_ROUTER_PANEL_HTML.
 """
 import argparse
+import base64
+import io
+import shutil
+import tarfile
+import threading
+import time
+import urllib.request
 import json
 import os
 import re
@@ -32,6 +39,15 @@ NFT_FILE = os.environ.get("PCR_NFT_FILE", "/etc/nftables.d/pc-router.nft")
 LAN_UP_SCRIPT = os.environ.get("PCR_LAN_UP", "/usr/local/sbin/pc-router-lan-up.sh")
 ZAPRET_ARGS_FILE = os.environ.get("PCR_ZAPRET_ARGS", "/etc/zapret/nfqws.args")
 ZAPRET_BIN = os.environ.get("PCR_ZAPRET_BIN", "/opt/zapret/nfqws")
+PANEL_DEST_DIR = os.environ.get("PCR_PANEL_DEST_DIR", str(Path(__file__).resolve().parent))
+VPN_BIN_DEST = os.environ.get("PCR_VPN_BIN_DEST", "/usr/local/sbin/pc-router-vpn")
+COMMON_DEST = os.environ.get("PCR_COMMON_DEST", "/usr/libexec/pc-router/common.sh")
+VPN_APP_DIR = os.environ.get("PCR_VPN_APP_DIR", "/opt/vpn-provider")
+VPNAPP_UNIT = os.environ.get("PCR_VPNAPP_UNIT", "/etc/systemd/system/pc-router-vpnapp.service")
+try:
+    UPDATE_RESTART_DELAY = float(os.environ.get("PCR_UPDATE_DELAY", "1.5"))
+except Exception:
+    UPDATE_RESTART_DELAY = 1.5
 API_ACTIONS = {"wifi_apply", "wifi_restart", "dhcp_rescan", "lan_rescan", "vpn_restart"}
 def _detect_sta():
     names = [p.name for p in sorted(Path("/sys/class/net").glob("wl*"))]
@@ -336,6 +352,19 @@ def _atomic_write(path, text, mode=0o644):
     os.replace(tmp, path)
 
 
+def _atomic_write_bytes(path, data, mode=0o644):
+    """Как _atomic_write, но для бинарных данных (бинарники VPN-клиентов)."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp-pcr")
+    with open(tmp, "wb") as f:
+        f.write(data)
+    try:
+        os.chmod(tmp, mode)
+    except Exception:
+        pass
+    os.replace(tmp, path)
+
+
 def _env_value(raw):
     raw = raw.strip()
     if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
@@ -535,6 +564,7 @@ def build_status():
         traffic_totals = {"rx_bytes": wan["rx_bytes"], "tx_bytes": wan["tx_bytes"]}
     return {
         "mode": "debian",
+        "version": panel_version(),
         "lan_ip": lan_ip,
         "hostname": socket.gethostname(),
         "storage": STORAGE,
@@ -1015,6 +1045,350 @@ def apply_settings(st):
     return results
 
 
+# ── Версия и обновление из веб-панели ────────────────────────────────────────
+_VERSION_CACHE = [None]
+
+
+def _repo_dir():
+    """Каталог git-клона PC-router (для самообновления и версии)."""
+    d = os.environ.get("PCR_REPO_DIR", "").strip()
+    if d:
+        return d
+    try:
+        for cand in sorted(Path("/home").glob("*/PC-router")):
+            if (cand / ".git").exists():
+                return str(cand)
+    except Exception:
+        pass
+    return None
+
+
+def _version_tuple(v):
+    m = re.match(r"v?(\d+)\.(\d+)\.(\d+)", str(v or ""))
+    return tuple(int(x) for x in m.groups()) if m else None
+
+
+def panel_version():
+    """Текущая версия: env PCR_VERSION → файл VERSION → git describe → 'dev' (кэш)."""
+    if _VERSION_CACHE[0]:
+        return _VERSION_CACHE[0]
+    v = os.environ.get("PCR_VERSION", "").strip()
+    if not v:
+        vf = os.environ.get("PCR_VERSION_FILE", "")
+        if vf:
+            lines = _read_text(vf).strip().splitlines()
+            if lines and lines[0].strip():
+                v = lines[0].strip()
+    if not v:
+        repo = _repo_dir()
+        if repo:
+            v = run_cmd(["git", "-C", repo, "describe", "--tags", "--always"], timeout=5).strip().lstrip("v")
+    _VERSION_CACHE[0] = v or "dev"
+    return _VERSION_CACHE[0]
+
+
+def _latest_release_tag():
+    """Новых тег релиза: GitHub API, фолбэк — ls-remote теги origin."""
+    try:
+        req = urllib.request.Request(
+            "https://api.github.com/repos/Elmortal/PC-router/releases/latest",
+            headers={"User-Agent": "pc-router-panel"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+        tag = data.get("tag_name")
+        if tag:
+            return tag
+    except Exception:
+        pass
+    repo = _repo_dir()
+    if repo:
+        out = run_cmd(["git", "-C", repo, "ls-remote", "--tags", "origin"], timeout=20)
+        tags = []
+        for line in out.splitlines():
+            parts = line.split()
+            if len(parts) >= 2:
+                tag = parts[1].rsplit("/", 1)[-1]
+                if _version_tuple(tag) and not tag.endswith("^{}"):
+                    tags.append(tag)
+        if tags:
+            return sorted(tags, key=_version_tuple)[-1]
+    return None
+
+
+def _update_available(cur, latest):
+    if not latest:
+        return False
+    ct, lt = _version_tuple(cur), _version_tuple(latest)
+    if ct and lt:
+        return lt > ct
+    return latest.lstrip("v") != str(cur).lstrip("v")
+
+
+def _api_update_check(self):
+    if not self._check_admin():
+        self._send('{"ok":false,"error":"нужен ключ администратора панели"}\n',
+                   "application/json; charset=utf-8", 401)
+        return
+    cur = panel_version()
+    latest = _latest_release_tag()
+    self._send(json.dumps({"ok": True, "current": cur, "latest": latest,
+                           "update_available": _update_available(cur, latest)},
+                          ensure_ascii=False) + "\n", "application/json; charset=utf-8")
+
+
+def _api_update(self):
+    """Самообновление панели из git: fetch + ff-pull + копирование runtime-файлов
+    + отложенный рестарт панели. Системные изменения после этого — повторным
+    запуском установщика (честно указано в ответе и в UI)."""
+    if not self._check_admin():
+        self._send('{"ok":false,"error":"нужен ключ администратора панели"}\n',
+                   "application/json; charset=utf-8", 401)
+        return
+    repo = _repo_dir()
+    if not repo or not Path(repo, ".git").exists():
+        self._send(json.dumps({"ok": False, "error": "git-репозиторий PC-router не найден (PCR_REPO_DIR)"},
+                              ensure_ascii=False) + "\n", "application/json; charset=utf-8", 400)
+        return
+    before = run_cmd(["git", "-C", repo, "describe", "--tags", "--always"], timeout=10).strip().lstrip("v") or panel_version()
+    ok, out = _exec([["git", "-C", repo, "fetch", "--tags", "origin"]], timeout=180)
+    if not ok:
+        self._send(json.dumps({"ok": False, "step": "fetch", "output": out[-600:]}, ensure_ascii=False) + "\n",
+                   "application/json; charset=utf-8")
+        return
+    ok, out = _exec([["git", "-C", repo, "pull", "--ff-only", "origin", "main"]], timeout=180)
+    if not ok:
+        self._send(json.dumps({"ok": False, "step": "pull", "output": out[-600:]},
+                              ensure_ascii=False) + "\n", "application/json; charset=utf-8")
+        return
+    after = run_cmd(["git", "-C", repo, "describe", "--tags", "--always"], timeout=10).strip().lstrip("v") or before
+    dest = Path(PANEL_DEST_DIR)
+    mapping = [
+        ("scripts/debian-desktop/pc-router-panel.py", dest / "pc-router-panel.py", 0o644),
+        ("openwrt/files/www/pc-router.html", dest / "pc-router.html", 0o644),
+        ("openwrt/files/usr/sbin/pc-router-vpn", Path(VPN_BIN_DEST), 0o755),
+        ("openwrt/files/usr/libexec/pc-router/common.sh", Path(COMMON_DEST), 0o755),
+    ]
+    copied = []
+    errors = []
+    for rel, dst, mode in mapping:
+        src = Path(repo) / rel
+        if not src.is_file():
+            errors.append("%s: нет в репозитории" % rel)
+            continue
+        try:
+            _atomic_write(dst, src.read_text(errors="replace"), mode)
+            copied.append(str(dst))
+        except Exception as e:
+            errors.append("%s -> %s: %s" % (rel, dst, e))
+    try:
+        _atomic_write(dest / "VERSION", after + "\n", 0o644)
+    except Exception as e:
+        errors.append("VERSION: %s" % e)
+    _VERSION_CACHE[0] = after
+
+    def _restart_self():
+        time.sleep(UPDATE_RESTART_DELAY)
+        _exec([["systemctl", "restart", "pc-router-panel.service"]])
+
+    threading.Thread(target=_restart_self, daemon=True).start()
+    self._send(json.dumps({"ok": True, "from": before, "to": after, "copied": copied, "errors": errors,
+                           "note": "Файлы панели обновлены, панель перезапустится через пару секунд. "
+                                   "Системные изменения (пакеты, файрвол, сервисы) примените повторным "
+                                   "запуском установщика."}, ensure_ascii=False) + "\n",
+               "application/json; charset=utf-8")
+
+
+# ── VPN провайдера из .tar.gz архива («для роутеров») ───────────────────────
+# Провайдеры (в т.ч. vpnus-стиля) отдают роутерный архив: WireGuard .conf,
+# OpenVPN .ovpn с сертификатами или готовый бинарник клиента. Панель безопасно
+# разархивирует (без линков и выхода за каталог), классифицирует содержимое и
+# ставит то, что умеет: WG-конфиг → туннель pcrvpn; OVPN → сервис openvpn;
+# ELF-бинарник (+необязательный .args) → сервис pc-router-vpnapp.
+# Скрипты install*.sh и чужие юниты НЕ выполняем и НЕ ставим автоматически.
+
+ARCHIVE_MAX_BYTES = 32 * 1024 * 1024
+ARCHIVE_MAX_MEMBER = 64 * 1024 * 1024
+ARCHIVE_MAX_MEMBERS = 200
+
+
+def _systemd_args(text):
+    """Аргументы из .args-файла → строка для ExecStart (systemd-экранирование)."""
+    out = []
+    for tok in str(text).split():
+        q = tok.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+        out.append('"%s"' % q)
+    return " ".join(out)
+
+
+def inspect_vpn_archive(data):
+    """Разобрать архив, классифицировать содержимое. ValueError — пользователю."""
+    if len(data) > ARCHIVE_MAX_BYTES:
+        raise ValueError("архив больше 32 МБ — загрузите файл поменьше")
+    try:
+        tf = tarfile.open(fileobj=io.BytesIO(data), mode="r:*")
+    except Exception as e:
+        raise ValueError("файл не читается как tar/tar.gz архив: %s" % e)
+    members = tf.getmembers()
+    if len(members) > ARCHIVE_MAX_MEMBERS:
+        raise ValueError("в архиве слишком много файлов (>%d)" % ARCHIVE_MAX_MEMBERS)
+    wg, ovpn, bins, scripts, units = [], [], [], [], []
+    certs, texts = {}, {}
+    for m in members:
+        from pathlib import PurePosixPath
+        parts = PurePosixPath(m.name.replace("\\", "/")).parts
+        if m.name.startswith("/") or ".." in parts:
+            raise ValueError("опасный путь в архиве: %s" % m.name)
+        if m.issym() or m.islnk():
+            raise ValueError("ссылки в архиве запрещены: %s" % m.name)
+        if not m.isfile():
+            continue
+        if m.size > ARCHIVE_MAX_MEMBER:
+            raise ValueError("файл в архиве больше 64 МБ: %s" % m.name)
+        low = m.name.lower()
+        base = parts[-1] if parts else m.name
+        if low.endswith(".conf") and m.size <= 262144:
+            content = tf.extractfile(m).read().decode("utf-8", "replace")
+            if all(re.search(pat, content, re.M) for pat in _VPN_REQUIRED):
+                wg.append((m.name, content))
+        elif low.endswith(".ovpn") and m.size <= 1048576:
+            ovpn.append((m.name, tf.extractfile(m).read()))
+        elif low.endswith((".crt", ".key", ".pem", ".ca", ".cert", ".pkcs12")) and m.size <= 262144:
+            certs[base] = tf.extractfile(m).read()
+        elif low.endswith(".sh"):
+            scripts.append(m.name)
+        elif low.endswith(".service"):
+            units.append(m.name)
+        elif m.mode & 0o111 and m.size > 0:
+            bins.append((m.name, tf.extractfile(m).read()))
+        elif low.endswith((".args", ".txt")) and m.size <= 65536:
+            texts[base] = tf.extractfile(m).read().decode("utf-8", "replace")
+    return {"wg": wg, "ovpn": ovpn, "bins": bins, "scripts": scripts,
+            "units": units, "certs": certs, "texts": texts}
+
+
+def _write_vpnapp_unit(exec_line):
+    Path(VPNAPP_UNIT).parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(VPNAPP_UNIT, (
+        "[Unit]\n"
+        "Description=PC-router VPN provider app (installed from uploaded archive)\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\n"
+        "ExecStart=%s\n"
+        "Restart=always\n"
+        "RestartSec=5\n\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n" % exec_line), 0o644)
+
+
+def install_vpn_archive(data):
+    """Установить VPN из архива провайдера; вернуть отчёт для UI."""
+    info = inspect_vpn_archive(data)
+    if not info["wg"] and not info["ovpn"] and not info["bins"]:
+        seen = (["WG: " + ",".join(n for n, _ in info["wg"])] +
+                ["OVPN: " + ",".join(n for n, _ in info["ovpn"])] +
+                ["бинарники: " + ",".join(n for n, _ in info["bins"])] +
+                ["скрипты: " + ",".join(info["scripts"])] +
+                ["юниты: " + ",".join(info["units"])])
+        raise ValueError("в архиве нет ни WireGuard-конфига, ни OpenVPN-конфига, ни исполняемого бинарника. "
+                         "Найдено: " + "; ".join(s for s in seen if s.split(": ", 1)[-1]))
+    report = {"found": {"wireguard": [n for n, _ in info["wg"]],
+                        "openvpn": [n for n, _ in info["ovpn"]],
+                        "binaries": [n for n, _ in info["bins"]],
+                        "scripts": info["scripts"], "units": info["units"]},
+              "installed": []}
+    if info["wg"]:
+        name, content = sorted(info["wg"])[0]
+        Path(VPN_CLIENT_CONF).parent.mkdir(parents=True, exist_ok=True)
+        _atomic_write(VPN_CLIENT_CONF, sanitize_vpn_conf(content), 0o600)
+        set_env_value("VPN_CLIENT_ENABLED", "1")
+        ok, out = _restart("pc-router-vpnclient.service")
+        report["installed"].append({"type": "wireguard", "file": name, "ok": bool(ok), "output": out[-300:]})
+    if info["ovpn"]:
+        name, blob = sorted(info["ovpn"])[0]
+        appdir = Path(VPN_APP_DIR)
+        appdir.mkdir(parents=True, exist_ok=True)
+        conf_path = appdir / Path(name.replace("\\", "/")).name
+        _atomic_write(conf_path, blob.decode("utf-8", "replace"), 0o644)
+        for cname, cblob in sorted(info["certs"].items()):
+            _atomic_write(appdir / cname, cblob.decode("utf-8", "replace"), 0o644)
+        openvpn_bin = shutil.which("openvpn")
+        apt_note = ""
+        if not openvpn_bin:
+            ok_apt, out_apt = _exec([["apt-get", "install", "-y", "openvpn"]], timeout=300)
+            apt_note = "пакет openvpn установлен" if ok_apt else "НЕ удалось установить пакет openvpn (apt): " + out_apt[-200:]
+            openvpn_bin = shutil.which("openvpn") or "/usr/sbin/openvpn"
+        _write_vpnapp_unit("%s --config %s" % (openvpn_bin, conf_path))
+        ok, out = _exec([["systemctl", "enable", "pc-router-vpnapp.service"],
+                         ["systemctl", "restart", "pc-router-vpnapp.service"]])
+        report["installed"].append({"type": "openvpn", "file": name, "ok": bool(ok),
+                                    "output": (apt_note + " " + out)[-400:]})
+    elif info["bins"]:
+        def _score(item):
+            n = item[0].lower()
+            if "client" in n:
+                return 0
+            if "vpn" in n:
+                return 1
+            return 2
+        name, blob = sorted(info["bins"], key=lambda it: (_score(it), -len(it[1])))[0]
+        base = Path(name.replace("\\", "/")).name
+        appdir = Path(VPN_APP_DIR)
+        appdir.mkdir(parents=True, exist_ok=True)
+        bin_path = appdir / base
+        _atomic_write_bytes(bin_path, blob, 0o755)
+        args_text = ""
+        for key in (base + ".args", "args.txt"):
+            if key in info["texts"]:
+                args_text = info["texts"][key]
+                break
+        if not args_text:
+            for key in sorted(info["texts"]):
+                if key.endswith(".args"):
+                    args_text = info["texts"][key]
+                    break
+        exec_line = str(bin_path) + (" " + _systemd_args(args_text) if args_text.strip() else "")
+        _write_vpnapp_unit(exec_line)
+        ok, out = _exec([["systemctl", "enable", "pc-router-vpnapp.service"],
+                         ["systemctl", "restart", "pc-router-vpnapp.service"]])
+        report["installed"].append({"type": "binary", "file": name, "ok": bool(ok), "output": out[-300:]})
+    if info["scripts"]:
+        report["note_scripts"] = ("В архиве есть скрипты (%s) — автоматически они НЕ запускаются "
+                                  "(безопасность). Если провайдер требует именно их, выполните установку "
+                                  "вручную по SSH." % ", ".join(info["scripts"]))
+    if info["units"]:
+        report["note_units"] = ("В архиве есть systemd-юниты (%s) — автоматически не ставятся; "
+                                "панель сгенерировала свой юнит под фактический бинарник/конфиг."
+                                % ", ".join(info["units"]))
+    return report
+
+
+def _api_vpn_archive(self, body):
+    if not self._check_admin():
+        self._send('{"ok":false,"error":"нужен ключ администратора панели"}\n',
+                   "application/json; charset=utf-8", 401)
+        return
+    b64 = (body or {}).get("archive_b64") or ""
+    try:
+        data = base64.b64decode(b64, validate=True)
+    except Exception:
+        self._send('{"ok":false,"error":"невалидные данные архива (base64)"}\n',
+                   "application/json; charset=utf-8", 400)
+        return
+    try:
+        report = install_vpn_archive(data)
+    except ValueError as e:
+        self._send(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False) + "\n",
+                   "application/json; charset=utf-8", 400)
+        return
+    except Exception as e:
+        self._send(json.dumps({"ok": False, "error": "ошибка установки: %s" % e}, ensure_ascii=False) + "\n",
+                   "application/json; charset=utf-8", 500)
+        return
+    self._send(json.dumps({"ok": True, "report": report}, ensure_ascii=False) + "\n",
+               "application/json; charset=utf-8")
+
+
 class Handler(BaseHTTPRequestHandler):
     def _run_service(self, action):
         """Применить действие панели фиксированным списком команд (без shell из запроса)."""
@@ -1100,6 +1474,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             self._api_settings(body)
             return
+        if path == "/api/update":
+            _api_update(self)
+            return
+        if path == "/api/vpn-archive":
+            _api_vpn_archive(self, body)
+            return
         if path in ("/api/wifi", "/api/network"):
             self._api_action(body)
             return
@@ -1121,6 +1501,9 @@ class Handler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if path == "/api/settings":
             self._api_settings()
+            return
+        if path == "/api/update-check":
+            _api_update_check(self)
             return
         if path == "/cgi-bin/pc-router-status.cgi":
             s = build_status()
