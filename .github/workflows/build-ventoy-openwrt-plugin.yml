@@ -1,0 +1,108 @@
+name: Build Ventoy OpenWrt plugin
+
+# Собирает ventoy_openwrt.xz для указанной версии OpenWrt: берёт официальный
+# плагин v1.4 (ventoy/OpenWrtPlugin), добавляет в него модули kmod-dax/kmod-dm
+# от нужной версии OpenWrt upstream-скриптом newver.sh и публикует отдельным
+# GitHub-релизом (тег openwrt-plugin-<версия>, НЕ подпадает под v* релизы образов).
+#
+# Зачем: официальный плагин поддерживает только OpenWrt до 24.10.0, а образы
+# PC-router собираются на более новой версии — модули привязаны к точной
+# сборке ядра (vermagic), чужие не грузятся.
+#
+# Использование на устройстве: распакованый ext4-образ PC-router + этот
+# ventoy_openwrt.xz в папке /Ventoy/ventoy/ на Ventoy-флешке.
+
+on:
+  workflow_dispatch:
+    inputs:
+      openwrt_version:
+        description: "Версия OpenWrt для плагина (напр. 24.10.6)"
+        required: true
+        default: "24.10.6"
+
+permissions:
+  contents: write
+
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download kmod-dax / kmod-dm ipks for OpenWrt ${{ inputs.openwrt_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ inputs.openwrt_version }}"
+          BASE="https://downloads.openwrt.org/releases/${VER}/targets/x86/64"
+          KMODS="$(curl -fsSL "${BASE}/kmods/" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-f0-9]+' | head -n1 || true)"
+          [ -n "${KMODS}" ] || { echo "::error::каталог kmods не найден для OpenWrt ${VER}"; exit 1; }
+          KVVER="${KMODS%%-*}"
+          echo "kmods: ${KMODS} (kernel ${KVVER})"
+          echo "KVVER=${KVVER}" >> "$GITHUB_ENV"
+          mkdir -p work
+          curl -fsSL "${BASE}/kmods/${KMODS}/" -o work/index.html
+          for pkg in kmod-dax kmod-dm; do
+            f="$(grep -oE "${pkg}_[^\"]+_x86_64\.ipk" work/index.html | head -n1 || true)"
+            [ -n "${f}" ] || { echo "::error::${pkg} не найден в kmods ${KMODS}"; exit 1; }
+            echo "downloading ${f}"
+            curl -fsSL "${BASE}/kmods/${KMODS}/${f}" -o "work/${f}"
+          done
+          ls -la work/
+
+      - name: Base tree from upstream plugin v1.4 + new modules via newver.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v1.4 https://github.com/ventoy/OpenWrtPlugin plugin
+          curl -fsSL -o plugin/ventoy_openwrt.xz \
+            https://github.com/ventoy/OpenWrtPlugin/releases/download/v1.4/ventoy_openwrt.xz
+          cd plugin
+          rm -f ventoy_openwrt.xz.orig
+          tar -xJf ventoy_openwrt.xz
+          cp ../work/*.ipk .
+          sh newver.sh
+          ls -la ventoy_openwrt.xz
+          echo "--- содержимое (новые модули): ---"
+          tar -tJf ventoy_openwrt.xz | grep "${KVVER}" || true
+          echo "--- vermagic модулей ${KVVER}: ---"
+          found=0
+          for ko in ventoy_openwrt/${KVVER}/*/*.ko; do
+            [ -f "${ko}" ] || continue
+            vermagic="$(strings "${ko}" | grep '^vermagic=' || true)"
+            echo "${ko}: ${vermagic}"
+            case "${vermagic}" in
+              "vermagic=${KVVER} "*) found=1 ;;
+            esac
+          done
+          [ "${found}" = "1" ] || { echo "::error::модули для ядра ${KVVER} не попали в плагин или vermagic не совпал"; exit 1; }
+          sha256sum ventoy_openwrt.xz | tee ../ventoy_openwrt.sha256
+
+      - name: Publish GitHub release with ventoy_openwrt.xz
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VER="${{ inputs.openwrt_version }}"
+          TAG="openwrt-plugin-${VER}"
+          SHA="$(cut -d' ' -f1 ventoy_openwrt.sha256)"
+          {
+            printf 'Плагин Ventoy для загрузки образов OpenWrt %s через Ventoy (официальный ventoy/OpenWrtPlugin поддерживает только до 24.10.0).\n\n' "${VER}"
+            printf 'Собран: официальный плагин v1.4 (ventoy/OpenWrtPlugin) + модули kmod-dax/kmod-dm от OpenWrt %s (upstream newver.sh), проверка vermagic пройдена.\n\n' "${VER}"
+            printf 'SHA256 ventoy_openwrt.xz: %s\n\n' "${SHA}"
+            printf 'Установка: положите ventoy_openwrt.xz в папку ventoy (строчными буквами) в корне раздела Ventoy на флешке: /mnt/Ventoy/ventoy/ventoy_openwrt.xz\n'
+            printf 'Образ PC-router для Ventoy: только ext4 combined, распакованый из .img.gz.\n'
+          } > release_notes.md
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" plugin/ventoy_openwrt.xz --clobber
+          else
+            gh release create "${TAG}" --title "Ventoy OpenWrt plugin для OpenWrt ${VER}" \
+              --notes-file release_notes.md plugin/ventoy_openwrt.xz
+          fi
+          echo "released ${TAG} sha256=${SHA}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ventoy_openwrt-${{ inputs.openwrt_version }}
+          path: plugin/ventoy_openwrt.xz
