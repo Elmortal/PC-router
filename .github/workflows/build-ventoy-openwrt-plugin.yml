@@ -55,6 +55,14 @@ jobs:
         run: |
           set -euo pipefail
           git clone --depth 1 --branch v1.4 https://github.com/ventoy/OpenWrtPlugin plugin
+          # Паковать строго ustar от root: busybox-tar в initramfs Ventoy не обязан
+          # понимать pax/gnu-расширения и чужие owner id из runner-окружения.
+          cat > plugin/pack.sh <<'PACK_EOF'
+#!/bin/bash
+rm -f ventoy_openwrt.xz
+tar --format=ustar --numeric-owner --owner=0 --group=0 --sort=name -cJf ventoy_openwrt.xz ventoy_openwrt/
+echo "pack.sh (ustar, root:root): $(ls -la ventoy_openwrt.xz)"
+PACK_EOF
           curl -fsSL -o plugin/ventoy_openwrt.xz \
             https://github.com/ventoy/OpenWrtPlugin/releases/download/v1.4/ventoy_openwrt.xz
           cd plugin
