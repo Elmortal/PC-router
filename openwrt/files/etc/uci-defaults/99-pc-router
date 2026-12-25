@@ -192,11 +192,17 @@ pcr_is_enabled DISABLE_WIFI_POWERSAVE && pcr_apply_performance_tuning || true
 [ -x /etc/init.d/pc-router-frpc ] && pcr_is_enabled ENABLE_RELAY && /etc/init.d/pc-router-frpc enable 2>/dev/null || true
 [ -x /etc/init.d/pc-router-cloudflared ] && pcr_is_enabled ENABLE_CLOUDFLARE && /etc/init.d/pc-router-cloudflared enable 2>/dev/null || true
 [ -x /etc/init.d/pc-router-tailscale ] && pcr_is_enabled ENABLE_TAILSCALE && /etc/init.d/pc-router-tailscale enable 2>/dev/null || true
-# WireGuard: ключ сервера генерируется ТОЛЬКО на этом устройстве при первом запуске
-# (в образ вшивается лишь отключённый интерфейс wg0 без ключа).
-if pcr_is_enabled ENABLE_VPN && [ -x /usr/sbin/pc-router-vpn ]; then
-    /usr/sbin/pc-router-vpn init >/dev/null 2>&1 \
-        || pcr_log "pc-router-vpn init не выполнился при первом запуске — выполните вручную: pc-router-vpn init"
+# WireGuard-сервер для внешнего доступа удалён (доступ извне — только Tailscale).
+# Миграция для устройств, обновившихся с сохранением конфига: если в UCI остался
+# старый интерфейс wg0 — удалить его и вычистить из firewall-зон.
+if uci -q get network.wg0 >/dev/null 2>&1; then
+    uci -q delete network.wg0 2>/dev/null || true
+    for _zone in $(uci -q show firewall 2>/dev/null | sed -n 's/^firewall\.\([^.]*\)=zone$/\1/p'); do
+        uci -q del_list "firewall.${_zone}.network=wg0" 2>/dev/null || true
+    done
+    uci commit network 2>/dev/null || true
+    uci commit firewall 2>/dev/null || true
+    pcr_log "WireGuard-сервер wg0 удалён при обновлении (доступ извне — Tailscale)"
 fi
 
 # Применить fstab сразу (block mount смонтирует устройства без перезагрузки)

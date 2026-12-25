@@ -4,7 +4,7 @@
 table inet pcrzapret {
 	chain forward {
 		type filter hook forward priority -200; policy accept;
-		iifname { "br-lan", "wg0", "tailscale0" } tcp dport { 80, 443, 8080, 8443 } queue to 200
-		iifname { "br-lan", "wg0", "tailscale0" } udp dport { 443, 50000, 50001 } queue to 200
+		iifname { "br-lan", "tailscale0" } tcp dport { 80, 443, 8080, 8443 } queue to 200
+		iifname { "br-lan", "tailscale0" } udp dport { 443, 50000, 50001 } queue to 200
 	}
 }

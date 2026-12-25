@@ -64,19 +64,16 @@ print_text() {
     else
         echo "  (нет DHCP-аренд: /tmp/dhcp.leases пуст или отсутствует)"
     fi
-    section "VPN / DDNS / гость / торрент"
-    if pcr_is_enabled ENABLE_VPN; then
-        local vpn_peers
-        vpn_peers="$(uci -q show network 2>/dev/null | grep -cE '^network\.[^.]+\.public_key=' || true)"
-        case "$vpn_peers" in (*[!0-9]*|'') vpn_peers=0 ;; esac
-        echo "  WireGuard: включён (порт ${VPN_PORT:-51820}/udp), пиров в UCI: $vpn_peers, клиенты: pc-router-vpn list-clients"
+    section "Удалённый доступ / DDNS / гость / торрент"
+    if pcr_is_enabled ENABLE_TAILSCALE; then
+        echo "  Tailscale: включён в конфиге (доступ извне с приложения на телефоне/ПК; проверка: logread | grep tailscale)"
     else
-        echo "  WireGuard: выключен в конфигурации"
+        echo "  Tailscale: выключен в конфигурации (ENABLE_TAILSCALE=0)"
     fi
     if pcr_is_enabled ENABLE_DDNS; then
         echo "  DDNS: включён (${DDNS_PROVIDER:-duckdns} ${DDNS_DOMAIN:-})"
     else
-        echo "  DDNS: выключен (для доступа извне обычно нужен вместе с VPN)"
+        echo "  DDNS: выключен"
     fi
     if pcr_is_enabled ENABLE_GUEST_WIFI; then
         echo "  Гость WiFi: ${GUEST_SSID:-} — изолированная сеть (только интернет)"
@@ -184,11 +181,7 @@ print_json() {
         done
     fi
 
-    # VPN/DDNS/сервисы
-    local vpn_init="false" vpn_peers=0
-    if [ -n "$(uci -q get network.wg0.private_key 2>/dev/null || true)" ]; then vpn_init="true"; fi
-    vpn_peers="$(uci -q show network 2>/dev/null | grep -cE '^network\.[^.]+\.public_key=' || true)"
-    case "$vpn_peers" in (*[!0-9]*|'') vpn_peers=0 ;; esac
+    # DDNS/сервисы (WireGuard-сервер удалён: доступ извне — Tailscale ниже)
 
     # Tailscale: enabled в конфиге не равно «туннель поднят» — проверяем
     # BackendState, иначе плитка на панели врёт про доступ извне.
@@ -231,10 +224,6 @@ print_json() {
         --argjson traffic_totals "$traffic_totals_json" \
         --argjson clients "$clients_json" \
         --argjson docker_containers "$docker_json" \
-        --argjson vpn_enabled "$(bool_env ENABLE_VPN)" \
-        --argjson vpn_initialized "$vpn_init" \
-        --argjson vpn_peers "$vpn_peers" \
-        --arg vpn_port "${VPN_PORT:-}" \
         --argjson ddns_enabled "$(bool_env ENABLE_DDNS)" \
         --arg ddns_domain "${DDNS_DOMAIN:-}" \
         --argjson guest_enabled "$(bool_env ENABLE_GUEST_WIFI)" \
@@ -259,7 +248,6 @@ print_json() {
           wifi:{ap_ssid:$ap_ssid, uplink_ssid:$uplink_ssid, signal_dbm:$wifi_signal, clients:$wifi_clients, ap_iface:$wifi_ap_iface, ap_up:$wifi_ap_up, sta_iface:$wifi_sta_iface},network:{},wifi_settings:null,dhcp_settings:null,version:null,panel_api:true,
           clients:$clients,
           services:{docker_containers:$docker_containers,
-                    vpn:{enabled:$vpn_enabled, initialized:$vpn_initialized, peers:$vpn_peers, port:$vpn_port},
                     ddns:{enabled:$ddns_enabled, domain:$ddns_domain},
                     guest:{enabled:$guest_enabled, ssid:$guest_ssid},
                     torrent:$torrent_enabled, dlna:$dlna_enabled, traffic_stats:$traffic_enabled, upnp:$upnp_enabled, traffic_totals:$traffic_totals,

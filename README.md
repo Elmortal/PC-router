@@ -215,19 +215,16 @@ SERVICES-карточки, состояние хранилища и версии
 статистика трафика, UPnP, DLNA) включаются флагами в `config.env`
 (`ENABLE_GUEST_WIFI`, `ENABLE_TORRENT`, `ENABLE_TRAFFIC_STATS`, `ENABLE_UPNP`).
 
-**Свой удалённый доступ (без облака):** WireGuard VPN-сервер включён по
-умолчанию (`ENABLE_VPN=1`, ключ создаётся на устройстве при первом запуске),
-плюс DDNS (DuckDNS) для стабильного адреса при динамическом IP провайдера.
+**Удалённый доступ — Tailscale (включён по умолчанию):** полностью
+бесплатный Personal-план без карты и без проброса портов
+(`ENABLE_TAILSCALE=0` — выключить). Устройство получает MagicDNS-имя
+`pc-router.<tailnet>.ts.net`; трафик между вашими устройствами идёт
+напрямую по WireGuard-протоколу (или через DERP-релеи Tailscale, если
+прямой путь невозможен). С приложения Tailscale на телефоне/ПК доступны
+Home Assistant, панель и — после одобрения маршрутов в админке — вся
+домашняя LAN, из любой точки мира и даже за CGNAT провайдера.
 
-```sh
-# На самом роутере по SSH:
-pc-router-vpn status                 # состояние VPN, число клиентов
-pc-router-vpn add-client phone       # клиент телефона: конфиг + QR для приложения WireGuard
-pc-router-vpn add-client laptop --full-tunnel   # весь трафик через дом
-pc-router-vpn list-clients
-```
-
-**KeenDNS-аналог без публичного IP:** свой релей frp на маленьком VPS
+**KeenDNS-аналог без публичного IP (альтернативы Tailscale):** свой релей frp на маленьком VPS
 (`ENABLE_RELAY=1`, `FRP_SERVER_ADDR`, `FRP_TOKEN` в секретах) — Home Assistant
 и панель доступны по порту/домену вашего VPS даже за CGNAT провайдера, а с
 Caddy (пример в `docs/frp/`) — по HTTPS и личному домену, как KeenDNS.
@@ -236,17 +233,12 @@ Cloudflare Tunnel (`ENABLE_CLOUDFLARE=1`): cloudflared сам подключае
 к Cloudflare, а снаружи HA и панель доступны по вашему домену на HTTPS — почти
 буквальный KeenDNS. Два режима: токен Zero Trust **или** локальный туннель без
 Zero Trust и без карты (credentials JSON от `cloudflared tunnel create` +
-домены маршрутов в конфиге) — см. docs/REMOTE_ACCESS.md. А самый простой
-полностью бесплатный вариант без карты — **Tailscale** (включён по умолчанию; `ENABLE_TAILSCALE=0` — выключить):
-Personal-план бесплатен навсегда, устройство получает MagicDNS-имя
-`pc-router.<tailnet>.ts.net`, с приложения Tailscale на телефоне доступны
-HA, панель и (после одобрения) вся LAN.
+домены маршрутов в конфиге) — см. docs/REMOTE_ACCESS.md.
 
-Осталось на главном роутере пробросить **UDP 51820** на этот PC-router
-(и зарезервировать его IP) — и Home Assistant, файлы и панель доступны из
-любой точки мира, где есть интернет, только через ваш VPN. Полная
-инструкция, таблица соответствий Keenetic → PC-router и предупреждение про
-CGNAT у провайдера: [docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md).
+Ничего пробрасывать на главном роутере не нужно: Tailscale, frp и
+Cloudflare Tunnel сами подключаются из дома наружу, поэтому работают и за
+CGNAT. Полная инструкция и таблица соответствий Keenetic → PC-router:
+[docs/REMOTE_ACCESS.md](docs/REMOTE_ACCESS.md).
 
 ---
 
