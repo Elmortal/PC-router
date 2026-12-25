@@ -199,5 +199,24 @@ fi
 # Применить fstab сразу (block mount смонтирует устройства без перезагрузки)
 command -v block >/dev/null 2>&1 && block mount >/dev/null 2>&1 || true
 
+# --- 7. API панели на OpenWrt: токен + тема Proton2025 ------------------------
+# Токен хранится в /etc/pc-router/api.token (сохраняется при sysupgrade) и
+# впрыскивается в meta-тег страницы панели. Скрипт идемпотентный: при
+# повторном запуске (новая прошивка) токен переиспользуется, а страница
+# в новом образе снова получает его.
+mkdir -p /etc/pc-router 2>/dev/null || true
+if [ ! -s /etc/pc-router/api.token ]; then
+    head -c 16 /dev/urandom 2>/dev/null | od -An -tx1 2>/dev/null | tr -d ' \n' > /etc/pc-router/api.token
+    chmod 600 /etc/pc-router/api.token 2>/dev/null || true
+fi
+pcr_api_token="$(cat /etc/pc-router/api.token 2>/dev/null)"
+if [ -n "$pcr_api_token" ] && [ -f /www/pc-router.html ] && ! grep -q '<meta name="pcr-admin"' /www/pc-router.html 2>/dev/null; then
+    sed -i "s|</head>|<meta name=\"pcr-admin\" content=\"${pcr_api_token}\">\n</head>|" /www/pc-router.html 2>/dev/null || true
+fi
+# Тема Proton2025 ( файлы темы лежат в образе; регистрация — в её собственном
+# uci-defaults 30_luci-theme-proton2025, здесь только выбор её по умолчанию)
+uci -q set luci.main.mediaurlbase='/luci-static/proton2025' 2>/dev/null || true
+uci commit luci 2>/dev/null || true
+
 pcr_log "PC-router: первый запуск завершён (режим=$PC_ROUTER_MODE, LAN=${LAN_IP:-?})"
 exit 0

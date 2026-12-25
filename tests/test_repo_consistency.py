@@ -1091,7 +1091,8 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
                        'advAddDhcpHost', 'advAddPortfwd', 'advAddRoute', 'advAddBlocked',
                        'wolClient', 'containerRestart', 'systemPower', 'id="sys-power-row"',
                        '/api/config-files', 'loadConfigFiles', 'cfgSave',
-                       'id="cfg-files"', 'data-cfg-id', 'cfg-item'):
+                       'id="cfg-files"', 'data-cfg-id', 'cfg-item',
+                       'apiUrl(', 'panel_api', 'pc-router-api.cgi'):
             self.assertIn(needle, html, needle)
 
     def test_desktop_installer_panel_admin_key(self):
@@ -1830,6 +1831,367 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
             self.assertIn(f'id="{i}"', html, i)
 
 
+
+
+class TestOpenWrtPanelApiAndTheme(unittest.TestCase):
+    """OpenWrt-профиль: тема Proton2025 в overlay + Lua API панели.
+
+    Lua-код гоняется через lupa (если есть) с фейковым luci.uci поверх
+    настоящих сгенерированных конфигов — проверяем тот же контракт,
+    что у Debian-панели: settings, config-files, network actions.
+    """
+
+    def test_proton2025_theme_vendored(self):
+        must = [
+            "openwrt/files/www/luci-static/proton2025/css/cascade.css",
+            "openwrt/files/www/luci-static/proton2025/i18n/theme.version",
+            "openwrt/files/usr/share/ucode/luci/template/themes/proton2025/header.ut",
+            "openwrt/files/usr/share/ucode/luci/template/themes/proton2025/footer.ut",
+            "openwrt/files/usr/lib/ucode/luci/template/themes/proton2025/header.ut",
+            "openwrt/files/etc/uci-defaults/30_luci-theme-proton2025",
+            "openwrt/files/usr/share/luci/menu.d/luci-theme-proton2025.json",
+            "openwrt/files/usr/share/rpcd/acl.d/luci-theme-proton2025.json",
+            "openwrt/files/usr/share/licenses/luci-theme-proton2025/LICENSE",
+        ]
+        for rel in must:
+            self.assertTrue((ROOT / rel).is_file(), rel)
+        build = (ROOT / "scripts/build-openwrt-image.sh").read_text()
+        self.assertIn("etherwake", build)
+        self.assertIn("luci-app-wol", build)
+        first = (ROOT / "openwrt/files/etc/uci-defaults/99-pc-router").read_text()
+        self.assertIn("api.token", first)
+        self.assertIn("luci-static/proton2025", first)
+        self.assertIn('name=\\"pcr-admin\\"', first)
+        status = (ROOT / "openwrt/files/usr/sbin/pc-router-status").read_text()
+        self.assertIn("panel_api:true", status)
+        panel = (ROOT / "scripts/debian-desktop/pc-router-panel.py").read_text()
+        self.assertIn('"panel_api": True', panel)
+        self.assertTrue((ROOT / "openwrt/files/usr/lib/cgi-bin/pc-router-api.cgi").is_file())
+        self.assertTrue((ROOT / "openwrt/files/usr/libexec/pc-router/pc-router-api.lua").is_file())
+
+    def test_openwrt_lua_api(self):
+        try:
+            import lupa
+        except Exception:
+            self.skipTest("нет lupa — Lua API проверяем только статически")
+        import importlib.util as _ilu, json as _json, os as _os, re as _re, subprocess as _sp, tempfile as _tf
+        spec = _ilu.spec_from_file_location("generate_config", ROOT / "tools" / "generate_config.py")
+        gen = _ilu.module_from_spec(spec); spec.loader.exec_module(gen)
+        cfg = dict(gen.DEFAULTS)
+        cfg.update({
+            "PC_ROUTER_MODE": "routed", "UPLINK_SSID": "MainRouter",
+            "UPLINK_PASSWORD": "mainpassword123", "AP_SSID": "PC-Router-Home",
+            "AP_PASSWORD": "pcrouterpass123", "ROOT_PASSWORD": "rootpassword123",
+            "ENABLE_SAMBA": "1", "ENABLE_HOMEASSISTANT": "1", "ENABLE_FILEBROWSER": "1",
+        })
+
+        def _tok(line):
+            toks, i, n = [], 0, len(line)
+            while i < n:
+                while i < n and line[i] in " \t": i += 1
+                if i >= n or line[i] == "#": break
+                if line[i] == "'":
+                    i += 1; buf = []
+                    while i < n:
+                        c = line[i]
+                        if c == "\\" and i + 1 < n and line[i+1] in "\\'":
+                            buf.append(line[i+1]); i += 2; continue
+                        if c == "'": i += 1; break
+                        buf.append(c); i += 1
+                    toks.append("".join(buf))
+                else:
+                    j = i
+                    while j < n and line[j] not in " \t": j += 1
+                    toks.append(line[i:j]); i = j
+            return toks
+
+        def _parse_uci(text):
+            sections, cur = [], None
+            for raw in text.splitlines():
+                toks = _tok(raw)
+                if not toks: continue
+                if toks[0] == "config" and len(toks) >= 2:
+                    cur = {"type": toks[1], "name": toks[2] if len(toks) > 2 else None, "opts": {}}
+                    sections.append(cur)
+                elif toks[0] in ("option", "list") and len(toks) >= 3 and cur is not None:
+                    k, v = toks[1], toks[2]
+                    if toks[0] == "option": cur["opts"][k] = v
+                    else:
+                        c3 = cur["opts"].get(k)
+                        if c3 is None: cur["opts"][k] = [v]
+                        elif isinstance(c3, list): c3.append(v)
+                        else: cur["opts"][k] = [c3, v]
+            return sections
+
+        def _q(v):
+            return "'" + str(v).replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+        def _write_uci(path, sections):
+            lines = []
+            for s in sections:
+                head = f"config {s['type']}"
+                if s.get("name") and not _re.match(r"^cfg\d+$", s["name"]):
+                    head += f" {_q(s['name'])}"
+                lines.append(head)
+                for k, v in s["opts"].items():
+                    if isinstance(v, list):
+                        for item in v: lines.append(f"\tlist {k} {_q(item)}")
+                    else:
+                        lines.append(f"\toption {k} {_q(v)}")
+                lines.append("")
+            path.write_text("\n".join(lines))
+
+        def _make_to_lua(rt):
+            def to_lua(v):
+                if isinstance(v, dict):
+                    tb = rt.table()
+                    for k, val in v.items(): tb[str(k)] = to_lua(val)
+                    return tb
+                if isinstance(v, (list, tuple)):
+                    tb = rt.table()
+                    for i, val in enumerate(v, 1): tb[i] = to_lua(val)
+                    return tb
+                return v
+            return to_lua
+
+        class _FakeUci:
+            def __init__(self, confdir, to_lua):
+                self.dir = Path(confdir); self.cache = {}; self.to_lua = to_lua
+            def _load(self, cfg):
+                if cfg not in self.cache:
+                    pp = self.dir / cfg
+                    self.cache[cfg] = _parse_uci(pp.read_text()) if pp.exists() else []
+                return self.cache[cfg]
+            def _sec_id(self, sections, s):
+                if s.get("name") and not _re.match(r"^cfg\d+$", s["name"]):
+                    return s["name"]
+                idx = [x for x in sections if x["type"] == s["type"]].index(s)
+                return f"@{s['type']}[{idx}]"
+            def _find(self, sections, sec):
+                if sec.startswith("@"):
+                    m = _re.match(r"@(\w+)\[(-?\d+)\]", sec)
+                    if not m: return None
+                    cands = [s for s in sections if s["type"] == m.group(1)]
+                    i = int(m.group(2))
+                    if i < 0: i = len(cands) + i
+                    return cands[i] if 0 <= i < len(cands) else None
+                for s in sections:
+                    if s.get("name") == sec: return s
+                return None
+            def get(self, cfg, sec, opt=None):
+                s = self._find(self._load(cfg), sec)
+                if s is None: return None
+                if opt is None:
+                    return self.to_lua({k: (list(v) if isinstance(v, list) else v)
+                                        for k, v in s["opts"].items()})
+                v = s["opts"].get(opt)
+                return self.to_lua(list(v) if isinstance(v, list) else v)
+            def set(self, cfg, sec, opt, val):
+                s = self._find(self._load(cfg), sec)
+                if s is None: return False
+                s["opts"][opt] = str(val); return True
+            def delete(self, cfg, sec, opt=None):
+                secs = self._load(cfg)
+                if opt is not None:
+                    s = self._find(secs, sec)
+                    if s and opt in s["opts"]:
+                        del s["opts"][opt]; return True
+                    return False
+                s = self._find(secs, sec)
+                if s: secs.remove(s); return True
+                return False
+            def add(self, cfg, typ):
+                secs = self._load(cfg)
+                names = {s.get("name") for s in secs}
+                i = 1
+                while f"cfg{i:02d}" in names: i += 1
+                name = f"cfg{i:02d}"
+                secs.append({"type": typ, "name": name, "opts": {}})
+                return name
+            def add_list(self, cfg, sec, opt, val):
+                s = self._find(self._load(cfg), sec)
+                if s is None: return False
+                cur = s["opts"].get(opt)
+                if cur is None: s["opts"][opt] = [str(val)]
+                elif isinstance(cur, list): cur.append(str(val))
+                else: s["opts"][opt] = [str(cur), str(val)]
+                return True
+            def foreach(self, cfg, typ, fn):
+                secs = self._load(cfg)
+                for s in list(secs):
+                    if s["type"] != typ: continue
+                    tbl = {".name": self._sec_id(secs, s), ".type": typ}
+                    for k, v in s["opts"].items():
+                        tbl[k] = list(v) if isinstance(v, list) else v
+                    fn(self.to_lua(tbl))
+                return True
+            def commit(self, cfg):
+                _write_uci(self.dir / cfg, self._load(cfg)); return True
+
+        with _tf.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            out = td / "gen"
+            gen.write_outputs(cfg, out)
+            confdir = td / "etc" / "config"
+            confdir.mkdir(parents=True)
+            for name in ("wireless", "network", "dhcp", "firewall"):
+                (confdir / name).write_text((out / "etc" / "config" / name).read_text())
+            (confdir / "system").write_text(
+                "config system\n\toption hostname 'OpenWrt'\n\toption zonename 'Europe/Moscow'\n")
+            (confdir / "uhttpd").write_text("config uhttpd 'main'\n\toption listen_http '0.0.0.0:80'\n")
+            token_file = td / "api.token"; token_file.write_text("testtoken123\n")
+            env_file = out / "etc" / "pc-router" / "pc-router.env"
+            build_info = td / "build-info.env"; build_info.write_text("BUILD_TAG=v1.8.1-test\n")
+            stubbin = td / "bin"; stubbin.mkdir()
+            calls = td / "calls.log"; calls.write_text("")
+            def _stub(name, body):
+                f = stubbin / name
+                f.write_text("#!/bin/sh\necho \"" + name + " $@\" >> " + str(calls) + "\n" + body)
+                f.chmod(0o755)
+            _stub("etherwake", "exit 0\n")
+            _stub("docker", "case \"$1\" in\n ps) echo homeassistant;;\n restart) echo restarted;;\nesac\nexit 0\n")
+            _stub("wifi", "exit 0\n")
+            _stub("reboot", "exit 0\n")
+            _stub("poweroff", "exit 0\n")
+            _stub("uci", "if grep -q BROKEN \"$2/$4\" 2>/dev/null; then echo 'uci: Parse error' >&2; exit 1; fi\nexit 0\n")
+            _os.environ["PATH"] = str(stubbin) + ":" + _os.environ.get("PATH", "")
+
+            rt = lupa.LuaRuntime()
+            captured = []
+            holder = {"data": "", "pos": 0}
+            def _py_read(n):
+                d = holder["data"]; pp = holder["pos"]
+                chunk = d[pp:pp + int(n)] if n else d[pp:]
+                holder["pos"] = pp + len(chunk)
+                return chunk if chunk else None
+            def _py_run(cmd):
+                r = _sp.run(cmd, shell=True, capture_output=True, text=True)
+                return (r.stdout + r.stderr) + ("\x01OK" if r.returncode == 0 else "\x01ER")
+            to_lua = _make_to_lua(rt)
+            rt.globals()["__py_capture"] = captured.append
+            rt.globals()["__py_read"] = _py_read
+            rt.globals()["__py_parse"] = lambda s: to_lua(_json.loads(s)) if s else None
+            rt.globals()["__py_run"] = _py_run
+            rt.globals()["__fake_cursor"] = _FakeUci(str(confdir), to_lua)
+            rt.execute("""
+io.stdout = {write=function(self, txt) __py_capture(tostring(txt)) end}
+io.stdin = {read=function(self, n) return __py_read(n) end}
+io.popen = function(cmd, mode)
+  local res = __py_run(cmd)
+  local ok = string.sub(res, -2) == "OK"
+  local out = string.sub(res, 1, -4)
+  local done = false
+  return { read = function(self, fmt) if done then return nil end done = true return out end,
+           close = function(self) return ok end }
+end
+os.execute = function(cmd) local res = __py_run(cmd or "") return string.sub(res, -2) == "OK" end
+local function esc(s)
+  return '"' .. tostring(s):gsub('[%z\\1-\\31\\\\"]', function(c)
+    if c == '"' then return '\\\\"' elseif c == '\\\\' then return '\\\\\\\\'
+    elseif c == '\\n' then return '\\\\n' elseif c == '\\r' then return '\\\\r'
+    elseif c == '\\t' then return '\\\\t'
+    else return string.format('\\\\u%04x', c:byte()) end end) .. '"'
+end
+local function enc(v)
+  local tv = type(v)
+  if tv == "nil" then return "null"
+  elseif tv == "boolean" or tv == "number" then return tostring(v)
+  elseif tv == "string" then return esc(v)
+  elseif tv == "table" then
+    if #v > 0 then
+      local parts = {}
+      for i = 1, #v do parts[#parts+1] = enc(v[i]) end
+      return "[" .. table.concat(parts, ",") .. "]"
+    end
+    local parts = {}
+    for k, val in pairs(v) do parts[#parts+1] = esc(k) .. ":" .. enc(val) end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  return "null"
+end
+package.loaded["luci.jsonc"] = {
+  parse = function(s) return __py_parse(s) end,
+  stringify = function(t) return enc(t) end,
+}
+package.loaded["luci.model.uci"] = { cursor = function() return __fake_cursor end }
+""")
+            src = (ROOT / "openwrt/files/usr/libexec/pc-router/pc-router-api.lua").read_text()
+            if src.startswith("#!"):
+                src = src.split("\n", 1)[1]
+
+            def api(method, route, body=None, key="testtoken123"):
+                captured.clear()
+                holder["data"] = _json.dumps(body) if body is not None else ""
+                holder["pos"] = 0
+                _os.environ["REQUEST_METHOD"] = method
+                _os.environ["QUERY_STRING"] = "r=" + route
+                _os.environ["CONTENT_LENGTH"] = str(len(holder["data"]))
+                _os.environ["HTTP_X_PCR_ADMIN"] = key
+                _os.environ["PCR_API_TOKEN_FILE"] = str(token_file)
+                _os.environ["PCR_CFG_DIR"] = str(confdir)
+                _os.environ["PCR_ENV_FILE"] = str(env_file)
+                _os.environ["PCR_BUILD_INFO_FILE"] = str(build_info)
+                rt.execute(src)
+                out_text = "".join(captured)
+                head, _, payload = out_text.partition("\r\n\r\n")
+                code = int(head.split()[1])
+                return code, (_json.loads(payload) if payload.strip() else {})
+
+            code, j = api("GET", "/api/settings", key="wrong")
+            self.assertEqual(code, 401)
+            code, j = api("GET", "/api/settings")
+            self.assertEqual(code, 200, j)
+            s = j["settings"]
+            self.assertEqual(s["ap_ssid"], "PC-Router-Home")
+            self.assertEqual(s["lan_ip"], "192.168.5.1")
+            self.assertEqual(s["dhcp_range"]["start"], "192.168.5.100")
+            self.assertTrue(s["ap_password_set"])
+            self.assertNotIn("pcrouterpass123", _json.dumps(j))
+            code, j = api("POST", "/api/settings", {"settings": {"dhcp_hosts": [
+                {"mac": "aa:bb:cc:dd:ee:ff", "ip": "192.168.5.50", "name": ""},
+                {"mac": "aa:bb:cc:dd:ee:ff", "ip": "192.168.5.51", "name": ""}]}})
+            self.assertEqual(code, 400)
+            self.assertIn("dhcp_hosts", j["errors"])
+            code, j = api("POST", "/api/settings", {"settings": {
+                "ap_ssid": "NewAP", "dns_servers": ["1.1.1.1", "9.9.9.9"],
+                "dhcp_hosts": [{"mac": "AA:BB:CC:DD:EE:FF", "ip": "192.168.5.50", "name": "tv"}],
+                "static_routes": [{"network": "192.168.7.0", "prefix": 24,
+                                   "gateway": "192.168.0.1", "device": ""}],
+                "port_forwards": [{"proto": "both", "wan_port": 51820,
+                                   "lan_ip": "192.168.5.1", "lan_port": 51820}],
+                "blocked_macs": ["11:22:33:44:55:66"],
+            }})
+            self.assertEqual(code, 200, j)
+            code, j = api("GET", "/api/settings")
+            s = j["settings"]
+            self.assertEqual(s["ap_ssid"], "NewAP")
+            self.assertEqual(s["dns_servers"], ["1.1.1.1", "9.9.9.9"])
+            self.assertEqual(s["dhcp_hosts"][0]["name"], "tv")
+            self.assertEqual(s["static_routes"][0]["prefix"], 24)
+            self.assertEqual(s["port_forwards"][0]["wan_port"], 51820)
+            self.assertEqual(s["blocked_macs"], ["11:22:33:44:55:66"])
+            code, j = api("GET", "/api/config-files")
+            self.assertEqual(code, 200, j)
+            files = {f["id"]: f for f in j["files"]}
+            self.assertEqual(set(files), {"network", "wireless", "dhcp", "firewall", "system", "uhttpd"})
+            self.assertNotIn("pcrouterpass123", files["wireless"]["content"])
+            self.assertIn("••••", files["wireless"]["content"])
+            code, j = api("POST", "/api/config-files/wireless",
+                          {"content": files["wireless"]["content"]})
+            self.assertEqual(code, 200, j)
+            self.assertIn("pcrouterpass123", (confdir / "wireless").read_text())
+            self.assertTrue((confdir / "wireless.bak-panel").is_file())
+            code, j = api("POST", "/api/config-files/dhcp", {"content": "config BROKEN\n"})
+            self.assertEqual(code, 400)
+            code, j = api("POST", "/api/network", {"action": "wol", "mac": "aa:bb:cc:dd:ee:ff"})
+            self.assertEqual(code, 200, j)
+            self.assertIn("etherwake", calls.read_text())
+            code, j = api("POST", "/api/network",
+                          {"action": "container_restart", "container": "homeassistant"})
+            self.assertEqual(code, 200, j)
+            code, j = api("POST", "/api/network",
+                          {"action": "container_restart", "container": "evil"})
+            self.assertEqual(code, 400)
 
 
 if __name__ == "__main__":

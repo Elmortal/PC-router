@@ -13,7 +13,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install test deps
-        run: pip install pyyaml
+        run: pip install pyyaml lupa
       - name: Syntax check (host scripts)
         run: |
           bash -n install.sh scripts/*.sh
