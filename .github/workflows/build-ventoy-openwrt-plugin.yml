@@ -60,11 +60,15 @@ jobs:
           cd plugin
           rm -f ventoy_openwrt.xz.orig
           tar -xJf ventoy_openwrt.xz
+          echo "--- upstream v1.4: каталоги ядер и файлы в них ---"
+          find ventoy_openwrt -maxdepth 3 -type f | sort
           cp ../work/*.ipk .
           sh newver.sh
           ls -la ventoy_openwrt.xz
           echo "--- содержимое (новые модули): ---"
           tar -tJf ventoy_openwrt.xz | grep "${KVVER}" || true
+          echo "--- файлы нового ядра подробно: ---"
+          ls -la ventoy_openwrt/${KVVER}/*/ 2>/dev/null || true
           echo "--- vermagic модулей ${KVVER}: ---"
           found=0
           for ko in ventoy_openwrt/${KVVER}/*/*.ko; do
