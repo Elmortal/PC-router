@@ -927,6 +927,241 @@ def _restart(unit):
     return _exec([["systemctl", "restart", unit]])
 
 
+# ── Файлы конфигурации: каждый файл — отдельный пункт настроек ─────────────
+CFG_MASK = "••••••••"
+CFG_MAX_BYTES = 256 * 1024
+_SECRET_ENV_KEYS = ("PASSWORD", "SECRET", "TOKEN", "_KEY")
+
+
+def config_file_defs():
+    """Реестр файлов конфигов, доступных в настройках (только известные пути панели)."""
+    return [
+        {"id": "hostapd", "label": "Wi-Fi точка доступа", "path": HOSTAPD_CONF,
+         "kind": "hostapd", "mode": 0o644, "unit": "hostapd.service",
+         "hint": "«Сохранить и применить» перезапустит hostapd."},
+        {"id": "dnsmasq", "label": "DHCP и DNS клиентам", "path": DNSMASQ_CONF,
+         "kind": "dnsmasq", "mode": 0o644, "unit": "dnsmasq.service",
+         "hint": "«Сохранить и применить» перезапустит dnsmasq."},
+        {"id": "nft", "label": "Файрвол (nftables)", "path": NFT_FILE,
+         "kind": "nft", "mode": 0o644, "unit": "pc-router-firewall.service",
+         "hint": "Синтаксис проверяется через nft -c. Блоки проброса портов "
+                 "и блокировки панель ведёт сама — не удаляйте их маркеры."},
+        {"id": "zapret", "label": "Zapret: аргументы nfqws", "path": ZAPRET_ARGS_FILE,
+         "kind": "zapret", "mode": 0o644, "unit": "pc-router-zapret.service",
+         "hint": "«Сохранить и применить» перезапустит pc-router-zapret."},
+        {"id": "routes", "label": "Статические маршруты", "path": ROUTES_FILE,
+         "kind": "routes", "mode": 0o644, "unit": None,
+         "hint": "Формат строки: сеть/префикс via шлюз [dev интерфейс]. "
+                 "«Сохранить и применить» сразу проведёт маршруты в систему."},
+        {"id": "wg0", "label": "WireGuard сервер (wg0)", "path": WG_CONF,
+         "kind": "wg", "mode": 0o600, "unit": "wg-quick@wg0.service",
+         "hint": "Приватные ключи показываются маской. «Сохранить и применить» "
+                 "перезапустит wg-quick@wg0."},
+        {"id": "pcrvpn", "label": "VPN для всей сети (pcrvpn)", "path": VPN_CLIENT_CONF,
+         "kind": "wg", "mode": 0o600, "unit": "pc-router-vpnclient.service",
+         "hint": "Приватные ключи показываются маской. «Сохранить и применить» "
+                 "перезапустит VPN-клиента."},
+        {"id": "env", "label": "Среда роутера (pc-router.env)", "path": PCR_ENV_FILE,
+         "kind": "env", "mode": 0o600, "unit": None,
+         "hint": "Пароли и ключи показываются маской и при сохранении "
+                 "восстанавливаются. Применяется при следующем запуске "
+                 "установщика или перезапуске панели."},
+        {"id": "nm-uplink", "label": "Wi-Fi вышестоящей сети (NetworkManager)",
+         "path": UPLINK_NM_FILE, "kind": "nm", "mode": 0o600, "unit": None,
+         "hint": "Пароль Wi-Fi показан маской. Применится при следующем "
+                 "запуске установщика."},
+    ]
+
+
+def _cfg_def(fid):
+    for d in config_file_defs():
+        if d["id"] == fid:
+            return d
+    return None
+
+
+def _cfg_line_secret(kind, line):
+    """(ключ, старт_значения, значение) для секретной строки, иначе None."""
+    pats = {
+        "env": r"^(\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*=\s*)(.*)$",
+        "hostapd": r"^(\s*)(wpa_passphrase)(\s*=\s*)(.*)$",
+        "wg": r"^(\s*)(PrivateKey|PresharedKey)(\s*=\s*)(.*)$",
+        "nm": r"^(\s*)(psk)(\s*=\s*)(.*)$",
+    }
+    pat = pats.get(kind)
+    if not pat:
+        return None
+    m = re.match(pat, line)
+    if not m:
+        return None
+    if kind == "env" and not any(k in m.group(2).upper() for k in _SECRET_ENV_KEYS):
+        return None
+    return m.group(2), m.start(4), m.group(4)
+
+
+def _cfg_mask(content, kind):
+    """Секреты → CFG_MASK (значения не отдаём даже администратору в явном виде)."""
+    if not content or kind not in ("env", "hostapd", "wg", "nm"):
+        return content
+    out = []
+    for line in content.splitlines():
+        s = _cfg_line_secret(kind, line)
+        out.append(line[:s[1]] + CFG_MASK if s else line)
+    return "\n".join(out) + ("\n" if content.endswith("\n") else "")
+
+
+def _cfg_unmask(content, original, kind):
+    """В присланном тексте вернуть оригиналы на местах масок; вернуть (текст, замечания)."""
+    if kind not in ("env", "hostapd", "wg", "nm") or not original:
+        return content, []
+    pool = {}
+    for line in original.splitlines():
+        s = _cfg_line_secret(kind, line)
+        if s and s[2] != CFG_MASK:
+            pool.setdefault(s[0], []).append(s[2])
+    notes = []
+    out = []
+    for line in content.splitlines():
+        s = _cfg_line_secret(kind, line)
+        if s and s[2] == CFG_MASK:
+            vals = pool.get(s[0], [])
+            if vals:
+                line = line[:s[1]] + vals.pop(0)
+            else:
+                line = line[:s[1]]
+                notes.append("значение %s восстановить не удалось — очищено" % s[0])
+        out.append(line)
+    return "\n".join(out) + ("\n" if content.endswith("\n") else ""), notes
+
+
+def _cfg_validate_text(d, content):
+    """Текстовая проверка до записи; вернуть текст ошибки или None."""
+    if len(content.encode("utf-8", "replace")) > CFG_MAX_BYTES:
+        return "файл слишком большой (лимит %d КБ)" % (CFG_MAX_BYTES // 1024)
+    kind = d["kind"]
+    if kind not in ("routes", "zapret") and not content.strip():
+        return "пустой файл сохранять нельзя"
+    if kind == "env":
+        for i, line in enumerate(content.splitlines(), 1):
+            s = line.strip()
+            if not s or s.startswith("#"):
+                continue
+            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", s):
+                return "строка %d: ожидается КЛЮЧ=значение" % i
+    if kind == "routes":
+        cand = [l for l in content.splitlines()
+                if l.strip() and not l.strip().startswith("#")]
+        if len(parse_static_routes(content)) != len(cand):
+            return "есть строки не в формате «сеть/префикс via шлюз»"
+    if kind == "wg" and "[Interface]" not in content:
+        return "в WireGuard-конфиге нет секции [Interface]"
+    return None
+
+
+def _cfg_syntax_check(d, path):
+    """Проверить синтаксис временным файлом; вернуть ошибку или None."""
+    cmds = {
+        "nft": ["nft", "-c", "-f", path],
+        "dnsmasq": ["dnsmasq", "--test", "--conf-file=" + path],
+        "hostapd": ["hostapd", "-t", path],
+    }
+    cmd = cmds.get(d["kind"])
+    if not cmd:
+        return None
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+    except Exception:
+        return None  # бинаря нет в системе — пропускаем, проверит сам сервис
+    if r.returncode != 0:
+        return ((r.stderr or r.stdout or "проверка не пройдена")[-400:]).strip()
+    return None
+
+
+def _cfg_apply(d):
+    if d["kind"] == "routes":
+        if Path(ROUTES_SCRIPT).is_file():
+            ok, out = _exec([[ROUTES_SCRIPT]])
+            return {"ok": ok, "output": out[-400:]}
+        return {"ok": False,
+                "output": "скрипт маршрутов ещё не установлен: сначала сохраните "
+                          "маршруты формой выше"}
+    if d["unit"]:
+        ok, out = _restart(d["unit"])
+        return {"ok": ok, "output": out[-400:]}
+    return {"ok": True, "output": "применится позже (см. подсказку этого файла)"}
+
+
+def save_config_file(fid, content, apply_flag):
+    """Сохранить (и при apply_flag — применить) файл конфига; (код, словарь)."""
+    d = _cfg_def(fid)
+    if d is None:
+        return 404, {"ok": False, "error": "неизвестный файл конфигурации"}
+    path = Path(d["path"])
+    original = _read_text(str(path)) if path.is_file() else ""
+    content, notes = _cfg_unmask(content, original, d["kind"])
+    err = _cfg_validate_text(d, content)
+    if err:
+        return 400, {"ok": False, "error": err}
+    tmp = str(path) + ".tmp-pcr"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(content)
+    except Exception as e:
+        return 400, {"ok": False, "error": "не удалось записать временный файл: %s" % e}
+    err = _cfg_syntax_check(d, tmp)
+    if err:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return 400, {"ok": False, "error": "проверка синтаксиса не пройдена: " + err}
+    backup = None
+    if path.is_file():
+        backup = str(path) + ".bak-panel"
+        try:
+            shutil.copyfile(str(path), backup)
+        except Exception:
+            backup = None
+            notes.append("бэкап предыдущей версии создать не удалось")
+    mode = d["mode"]
+    if path.is_file():
+        try:
+            mode = path.stat().st_mode & 0o777  # не ослабляем права существующего файла
+        except Exception:
+            pass
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, mode)
+    except Exception:
+        pass
+    result = {"ok": True, "id": fid, "path": str(path), "backup": backup}
+    if notes:
+        result["notes"] = notes
+    if apply_flag:
+        result["applied"] = _cfg_apply(d)
+    return 200, result
+
+
+def config_files_payload():
+    files = []
+    for d in config_file_defs():
+        p = Path(d["path"])
+        info = {"id": d["id"], "label": d["label"], "path": str(p), "kind": d["kind"],
+                "hint": d["hint"], "apply": bool(d["unit"] or d["kind"] == "routes"),
+                "exists": p.is_file(), "size": 0, "mtime": None, "content": ""}
+        if p.is_file():
+            try:
+                st = p.stat()
+                info["size"] = st.st_size
+                info["mtime"] = int(st.st_mtime)
+            except Exception:
+                pass
+            info["content"] = _cfg_mask(_read_text(str(p)), d["kind"])
+        files.append(info)
+    return files
+
+
 def _write_nft(text):
     """Проверить nft -c (если nft есть) и атомарно заменить конфиг файрвола."""
     tmp = NFT_FILE + ".tmp-pcr"
@@ -1890,6 +2125,25 @@ class Handler(BaseHTTPRequestHandler):
         self._send(json.dumps({"ok": True, "applied": results}, ensure_ascii=False) + "\n",
                    "application/json; charset=utf-8")
 
+    def _api_config_files(self, body=None, fid=None):
+        if not self._check_admin():
+            self._send('{"ok":false,"error":"нужен ключ администратора панели"}\n',
+                       "application/json; charset=utf-8", 401)
+            return
+        if fid is None and body is None:
+            self._send(json.dumps({"ok": True, "files": config_files_payload()},
+                                   ensure_ascii=False) + "\n",
+                       "application/json; charset=utf-8")
+            return
+        content = body.get("content") if isinstance(body, dict) else None
+        if not isinstance(content, str):
+            self._send('{"ok":false,"error":"ожидался текст content"}\n',
+                       "application/json; charset=utf-8", 400)
+            return
+        code, payload = save_config_file(fid, content, bool(body.get("apply")))
+        self._send(json.dumps(payload, ensure_ascii=False) + "\n",
+                   "application/json; charset=utf-8", code)
+
     def do_POST(self):
         path = self.path.partition("?")[0]
         length = int(self.headers.get("Content-Length") or 0)
@@ -1900,6 +2154,9 @@ class Handler(BaseHTTPRequestHandler):
             body = {}
         if path == "/api/settings":
             self._api_settings(body)
+            return
+        if path.startswith("/api/config-files/"):
+            self._api_config_files(body, path.rsplit("/", 1)[-1])
             return
         if path == "/api/update":
             _api_update(self)
@@ -1934,6 +2191,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/system-command":
             _api_system_command(self)
+            return
+        if path == "/api/config-files":
+            self._api_config_files()
             return
         if path == "/cgi-bin/pc-router-status.cgi":
             s = build_status()

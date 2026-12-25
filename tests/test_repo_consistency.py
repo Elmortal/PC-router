@@ -1089,7 +1089,9 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
                        'id="lst-dhcp-hosts"', 'id="lst-routes"', 'id="lst-portfwds"',
                        'id="lst-blocked"', 'id="in-pf-proto"', 'id="in-dhcp-mac"',
                        'advAddDhcpHost', 'advAddPortfwd', 'advAddRoute', 'advAddBlocked',
-                       'wolClient', 'containerRestart', 'systemPower', 'id="sys-power-row"'):
+                       'wolClient', 'containerRestart', 'systemPower', 'id="sys-power-row"',
+                       '/api/config-files', 'loadConfigFiles', 'cfgSave',
+                       'id="cfg-files"', 'data-cfg-id', 'cfg-item'):
             self.assertIn(needle, html, needle)
 
     def test_desktop_installer_panel_admin_key(self):
@@ -1518,7 +1520,7 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         readme = (ROOT / "README.md").read_text()
         for img in ("docs/images/panel-overview.png", "docs/images/panel-network.png",
                     "docs/images/panel-settings.png", "docs/images/panel-advanced.png",
-                    "docs/images/panel-system.png"):
+                    "docs/images/panel-config.png", "docs/images/panel-system.png"):
             self.assertIn("(%s)" % img, readme, img)
             self.assertTrue((ROOT / img).is_file(), img)
         self.assertIn("Как выглядит веб-панель", readme)
@@ -1655,6 +1657,118 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
                 _sp.run = orig_run
                 mod.socket = orig_mod_sock
                 mod.PCR_ADMIN_KEY, mod.docker_containers = orig_key, orig_dc
+
+    def test_config_files_http(self):
+        import http.client, http.server, json as _json, subprocess as _sp, tempfile as _tf, threading as _th
+        from types import SimpleNamespace as _NS
+        mod = self._load_panel()
+        keys = ("HOSTAPD_CONF", "DNSMASQ_CONF", "NFT_FILE", "ZAPRET_ARGS_FILE",
+                "ROUTES_FILE", "WG_CONF", "VPN_CLIENT_CONF", "PCR_ENV_FILE", "UPLINK_NM_FILE")
+        saved = {k: getattr(mod, k) for k in keys}
+        orig_key = mod.PCR_ADMIN_KEY
+        orig_run = _sp.run
+        srv = None
+        try:
+            with _tf.TemporaryDirectory() as td_s:
+                td = Path(td_s)
+                def w(name, text):
+                    f = td / name
+                    f.write_text(text)
+                    return str(f)
+                mod.HOSTAPD_CONF = w("hostapd.conf",
+                                     "interface=wlanap0\nssid=MEGAVOLT1\nwpa_passphrase=topsecret42\n")
+                mod.DNSMASQ_CONF = w("dnsmasq.conf", "interface=wlanap0\ndhcp-range=192.168.5.100,192.168.5.200\n")
+                mod.NFT_FILE = w("pc-router.nft", "table ip pcrouter {}\n")
+                mod.ZAPRET_ARGS_FILE = w("nfqws.args", "--dpi-desync=none\n")
+                mod.ROUTES_FILE = w("static-routes.txt", "")
+                mod.WG_CONF = w("wg0.conf", "[Interface]\nPrivateKey = SERVERKEYSECRET\nListenPort = 51820\n")
+                mod.VPN_CLIENT_CONF = w("pcrvpn.conf", "[Interface]\nPrivateKey = CLIENTKEYSECRET\n")
+                mod.PCR_ENV_FILE = w("pc-router.env",
+                                     "AP_SSID='MEGAVOLT1'\nAP_PASSWORD='topsecret42'\n"
+                                     "PCR_ADMIN_KEY='actkey123'\nLAN_IP='192.168.5.1'\n")
+                mod.UPLINK_NM_FILE = w("nm.keyfile", "[wifi]\npsk=topsecret42\n")
+                mod.PCR_ADMIN_KEY = "actkey123"
+                srv = http.server.HTTPServer(("127.0.0.1", 0), mod.Handler)
+                port = srv.server_address[1]
+                _th.Thread(target=srv.serve_forever, daemon=True).start()
+                def get(path, key=None):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    headers = {}
+                    if key: headers["X-PCR-Admin"] = key
+                    conn.request("GET", path, headers=headers)
+                    r = conn.getresponse(); data = r.read().decode(); conn.close()
+                    return r.status, data
+                def post(fid, body, key=None):
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    headers = {"Content-Type": "application/json"}
+                    if key: headers["X-PCR-Admin"] = key
+                    conn.request("POST", "/api/config-files/" + fid,
+                                 body=_json.dumps(body), headers=headers)
+                    r = conn.getresponse(); data = r.read().decode(); conn.close()
+                    return r.status, data
+                self.assertEqual(get("/api/config-files")[0], 401)
+                code, out = get("/api/config-files", key="actkey123")
+                self.assertEqual(code, 200)
+                files = _json.loads(out)["files"]
+                by_id = {f["id"]: f for f in files}
+                self.assertEqual(set(by_id), {"hostapd", "dnsmasq", "nft", "zapret", "routes",
+                                              "wg0", "pcrvpn", "env", "nm-uplink"})
+                joined = "\n".join(f["content"] for f in files)
+                for secret in ("topsecret42", "SERVERKEYSECRET", "CLIENTKEYSECRET", "actkey123"):
+                    self.assertNotIn(secret, joined)
+                self.assertIn(mod.CFG_MASK, by_id["env"]["content"])
+                # Сохранение маскированного env как есть — секреты на месте + бэкап
+                code, out = post("env", {"content": by_id["env"]["content"]}, key="actkey123")
+                self.assertEqual(code, 200, out)
+                env_now = Path(mod.PCR_ENV_FILE).read_text()
+                self.assertIn("topsecret42", env_now)
+                self.assertIn("actkey123", env_now)
+                self.assertTrue(Path(mod.PCR_ENV_FILE + ".bak-panel").is_file())
+                # Явная замена маски — новый пароль записывается
+                new_env = by_id["env"]["content"].replace(mod.CFG_MASK, "'newpass99'", 1)
+                code, out = post("env", {"content": new_env}, key="actkey123")
+                self.assertEqual(code, 200, out)
+                self.assertIn("newpass99", Path(mod.PCR_ENV_FILE).read_text())
+                # Битая строка env — 400, файл не тронут
+                before = Path(mod.PCR_ENV_FILE).read_text()
+                code, out = post("env", {"content": "ЭТО НЕ КОНФИГ\n"}, key="actkey123")
+                self.assertEqual(code, 400)
+                self.assertEqual(Path(mod.PCR_ENV_FILE).read_text(), before)
+                # nft с проваленной проверкой синтаксиса — 400 без записи
+                _sp.run = lambda cmd, **kw: _NS(returncode=1, stdout="", stderr="syntax error")
+                try:
+                    code, out = post("nft", {"content": "table ip pcrouter { broken\n"}, key="actkey123")
+                finally:
+                    _sp.run = orig_run
+                self.assertEqual(code, 400)
+                self.assertEqual(Path(mod.NFT_FILE).read_text(), "table ip pcrouter {}\n")
+                # Синтаксические проверки бинарей подменяем успешными
+                _sp.run = lambda cmd, **kw: _NS(returncode=0, stdout="", stderr="")
+                try:
+                    code, out = post("dnsmasq", {"content": "dhcp-range=192.168.5.110,192.168.5.190\n"},
+                                     key="actkey123")
+                    self.assertEqual(code, 200, out)
+                    self.assertIn("192.168.5.110", Path(mod.DNSMASQ_CONF).read_text())
+                    code, out = post("wg0", {"content": "[Interface]\nListenPort = 51821\n"},
+                                     key="actkey123")
+                    self.assertEqual(code, 200, out)
+                    code, out = post("wg0", {"content": "без интерфейса\n"}, key="actkey123")
+                    self.assertEqual(code, 400)
+                finally:
+                    _sp.run = orig_run
+                # Битый маршрут — 400; неизвестный id — 404; без ключа — 401
+                code, out = post("routes", {"content": "просто текст\n"}, key="actkey123")
+                self.assertEqual(code, 400)
+                code, out = post("etc-passwd", {"content": "x\n"}, key="actkey123")
+                self.assertEqual(code, 404)
+                self.assertEqual(post("dnsmasq", {"content": "x\n"})[0], 401)
+        finally:
+            _sp.run = orig_run
+            if srv is not None:
+                srv.shutdown(); srv.server_close()
+            for k, v in saved.items():
+                setattr(mod, k, v)
+            mod.PCR_ADMIN_KEY = orig_key
 
     def test_panel_lan_ip_env_preferred(self):
         mod = self._load_panel()
