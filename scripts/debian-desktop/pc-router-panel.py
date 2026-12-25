@@ -27,6 +27,11 @@ VPN_CLIENT_CONF = os.environ.get("PCR_VPN_CLIENT_CONF", "/etc/wireguard/pcrvpn.c
 HOSTAPD_CONF = os.environ.get("PCR_HOSTAPD_CONF", "/etc/hostapd/pc-router.conf")
 DNSMASQ_CONF = os.environ.get("PCR_DNSMASQ_CONF", "/etc/dnsmasq.d/pc-router.conf")
 PCR_ADMIN_KEY = os.environ.get("PCR_ADMIN_KEY", "")
+PCR_ENV_FILE = os.environ.get("PCR_ENV_FILE", "/etc/pc-router/pc-router.env")
+NFT_FILE = os.environ.get("PCR_NFT_FILE", "/etc/nftables.d/pc-router.nft")
+LAN_UP_SCRIPT = os.environ.get("PCR_LAN_UP", "/usr/local/sbin/pc-router-lan-up.sh")
+ZAPRET_ARGS_FILE = os.environ.get("PCR_ZAPRET_ARGS", "/etc/zapret/nfqws.args")
+ZAPRET_BIN = os.environ.get("PCR_ZAPRET_BIN", "/opt/zapret/nfqws")
 API_ACTIONS = {"wifi_apply", "wifi_restart", "dhcp_rescan", "lan_rescan", "vpn_restart"}
 def _detect_sta():
     names = [p.name for p in sorted(Path("/sys/class/net").glob("wl*"))]
@@ -311,6 +316,156 @@ def _read_kv_file(path):
     return out
 
 
+def _read_text(path):
+    try:
+        return Path(path).read_text(errors="replace")
+    except Exception:
+        return ""
+
+
+def _atomic_write(path, text, mode=0o644):
+    """Записать файл целиком через temp+rename (конфиги не остаются полупустыми)."""
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp-pcr")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    try:
+        os.chmod(tmp, mode)
+    except Exception:
+        pass
+    os.replace(tmp, path)
+
+
+def _env_value(raw):
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+        raw = raw[1:-1]
+    return raw.replace("'\\''", "'")
+
+
+def read_env_file():
+    """Слепок конфига установщика (/etc/pc-router/pc-router.env), KEY='value'."""
+    out = {}
+    for line in _read_text(PCR_ENV_FILE).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        out[k.strip()] = _env_value(v)
+    return out
+
+
+def set_env_value(key, value):
+    """Обновить одну строку KEY='value' в env-файле (создать при отсутствии)."""
+    path = Path(PCR_ENV_FILE)
+    esc = str(value).replace("'", "'\\''")
+    new_line = "%s='%s'" % (key, esc)
+    lines = _read_text(path).splitlines()
+    for i, line in enumerate(lines):
+        if line.strip().startswith(key + "="):
+            lines[i] = new_line
+            break
+    else:
+        lines.append(new_line)
+    _atomic_write(path, "\n".join(lines) + "\n", 0o600)
+
+
+def _lan_ip():
+    """IP LAN: сначала env-файл (его правит панель), затем юнит, затем hostname -I."""
+    return (read_env_file().get("LAN_IP", "").strip()
+            or os.environ.get("LAN_IP", "").strip()
+            or first_ipv4() or "")
+
+
+def _exec(cmds, timeout=60):
+    """Выполнить список фиксированных команд; вернуть (все_успешны, вывод)."""
+    ok = True
+    out = ""
+    for cmd in cmds:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            out += (r.stdout or "") + (r.stderr or "")
+            if r.returncode != 0:
+                ok = False
+        except Exception as e:
+            out += str(e)
+            ok = False
+    return ok, out[-800:]
+
+
+def _kv_bool(cfg, key, default=False):
+    v = cfg.get(key)
+    if v is None:
+        return default
+    return v.strip() in ("1", "true", "yes", "on")
+
+
+def _kv_int(cfg, key):
+    try:
+        return int(cfg.get(key, ""))
+    except Exception:
+        return None
+
+
+def _uplink_ssid():
+    """SSID аплинка: из NM-подключения pc-router-uplink, иначе из активного iw link."""
+    s = run_cmd(["nmcli", "-t", "-g", "802-11-wireless.ssid", "connection", "show", "pc-router-uplink"], timeout=4).strip().splitlines()
+    if s and s[0].strip():
+        return s[0].strip()
+    try:
+        return wifi_info().get("uplink_ssid") or ""
+    except Exception:
+        return ""
+
+
+def _uplink_password_set():
+    v = run_cmd(["nmcli", "-t", "-g", "802-11-wireless-security.psk", "connection", "show", "pc-router-uplink"], timeout=4).strip()
+    return bool(v) and set(v) != {"*"}
+
+
+def _killswitch_state(nft_text):
+    """True — клиентский форвард только в туннель; False — есть прямой accept; None — VPN-клиента нет."""
+    if '"pcrvpn"' not in nft_text:
+        return None
+    if re.search(r'oifname\s+"[^"]+"\s+drop', nft_text):
+        return True
+    return False
+
+
+def effective_settings():
+    """Все текущие настройки из реальных конфигов (секретов нет — только *_set флаги)."""
+    env = read_env_file()
+    ws = wifi_settings()
+    ds = dhcp_settings()
+    ni = network_info()
+    hc = _read_kv_file(HOSTAPD_CONF)
+    nft_text = _read_text(NFT_FILE)
+    tz = run_cmd(["timedatectl", "show", "-p", "Timezone", "--value"], timeout=3).strip().splitlines()
+    return {
+        "lan_ip": _lan_ip(),
+        "lan_mac": ni["lan_mac"], "lan_iface": ni["lan_iface"], "mtu": ni["mtu"],
+        "ap_ssid": ws["ap_ssid"] or env.get("AP_SSID", ""),
+        "ap_password_set": ws["ap_password_set"],
+        "ap_channel": ws["ap_channel"], "ap_hw_mode": ws["ap_hw_mode"],
+        "ap_country": ws["ap_country"] or env.get("WIFI_COUNTRY") or None,
+        "ap_hidden": _kv_bool(hc, "ignore_broadcast_ssid"),
+        "ap_max_sta": _kv_int(hc, "max_num_sta"),
+        "ap_wmm": _kv_bool(hc, "wmm_enabled", True),
+        "dhcp_range": ds["range"], "upstream_dns": ds["upstream_dns"],
+        "uplink_ssid": _uplink_ssid(),
+        "uplink_password_set": _uplink_password_set(),
+        "zapret_installed": Path(ZAPRET_BIN).is_file(),
+        "zapret_args": _read_text(ZAPRET_ARGS_FILE),
+        "zapret_queue": "queue to 200" in nft_text,
+        "vpn_client": vpn_client_info(),
+        "vpn_killswitch": _killswitch_state(nft_text),
+        "tailscale_enabled": env.get("ENABLE_TAILSCALE", "1") == "1",
+        "timezone": (tz[0].strip() if tz and tz[0].strip() else env.get("TIME_ZONE", "")),
+        "hostname": socket.gethostname(),
+        "storage_mount": env.get("STORAGE_MOUNT", ""),
+    }
+
+
 def _iface_mtu(iface):
     if not iface:
         return None
@@ -328,7 +483,7 @@ def network_info():
             mac = Path(f"/sys/class/net/{iface}/address").read_text().strip()
         except Exception:
             mac = ""
-    return {"lan_ip": os.environ.get("LAN_IP", "").strip() or first_ipv4() or "", "lan_iface": iface, "lan_mac": mac, "mtu": _iface_mtu(iface)}
+    return {"lan_ip": _lan_ip(), "lan_iface": iface, "lan_mac": mac, "mtu": _iface_mtu(iface)}
 
 
 def wifi_settings():
@@ -366,7 +521,7 @@ def dhcp_settings():
 def build_status():
     # LAN_IP из окружения (пишет установщик) точнее hostname -I, где первым
     # может оказаться tailscale 100.x или docker-bridge адрес.
-    lan_ip = os.environ.get("LAN_IP", "").strip() or first_ipv4()
+    lan_ip = _lan_ip()
     uptime = 0
     try:
         uptime = int(float(Path("/proc/uptime").read_text().split()[0]))
@@ -432,6 +587,434 @@ def status_text(s):
     return "\n".join(lines) + "\n"
 
 
+# ── Настройки из панели (POST /api/settings) ─────────────────────────────────
+# Всё, что раньше требовало огромной команды установщика, правится здесь:
+# значения применяются в ТЕ ЖЕ файлы, которые пишет установщик
+# (hostapd/dnsmasq/env-слепок/nft/zapret-args/pcrvpn.conf), секреты наружу
+# не отдаются. Валидация — полная и ДО любых записей: битый запрос ничего не меняет.
+
+_IPV4_RE = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
+_LEASE_RE = re.compile(r"^(\d+[smhdw]|\d+|infinite)$")
+_COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
+_TZ_RE = re.compile(r"^[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+){0,2}$")
+_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_CHANNELS_5G = {36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124,
+                128, 132, 136, 140, 144, 149, 153, 157, 161, 165, 169, 173, 177,
+                181, 185, 189, 193, 197, 201, 205, 209}
+_VPN_REQUIRED = [r"^\[Interface\]", r"^PrivateKey", r"^\[Peer\]", r"^PublicKey",
+                 r"^Endpoint", r"^AllowedIPs", r"^Address"]
+
+
+def _valid_ipv4(s):
+    m = _IPV4_RE.match(s or "")
+    return bool(m) and all(int(x) <= 255 for x in m.groups())
+
+
+def _ip_int(s):
+    a = [int(x) for x in s.split(".")]
+    return (a[0] << 24) | (a[1] << 16) | (a[2] << 8) | a[3]
+
+
+def _printable(v, lo, hi):
+    return isinstance(v, str) and lo <= len(v) <= hi and all(32 <= ord(c) <= 126 for c in v)
+
+
+def _set_kv_lines(text, updates):
+    """key=value в конфиге: заменить существующие, удалить None, добавить новые в конец."""
+    seen = set()
+    out = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            k = stripped.split("=", 1)[0].strip()
+            if k in updates:
+                seen.add(k)
+                if updates[k] is not None:
+                    out.append("%s=%s" % (k, updates[k]))
+                continue
+        out.append(line)
+    for k, v in updates.items():
+        if k not in seen and v is not None:
+            out.append("%s=%s" % (k, v))
+    return "\n".join(out) + "\n"
+
+
+def sanitize_vpn_conf(text):
+    """Убрать Pre/PostUp/PostDown/Table из WireGuard-конфига (как установщик)."""
+    drop = ("PreUp", "PostUp", "PreDown", "PostDown", "Table")
+    kept = []
+    for line in str(text).splitlines():
+        s = line.strip()
+        if any(s.startswith(k + "=") or s.startswith(k + " =") for k in drop):
+            continue
+        kept.append(line.rstrip())
+    return "\n".join(kept).strip() + "\n"
+
+
+def _nft_client_set(text):
+    m = re.search(r"iifname\s*\{([^}]*)\}", text)
+    return m.group(1).strip() if m else None
+
+
+def _nft_uplink_if(text):
+    m = re.search(r'oifname\s+"([^"]+)"\s+masquerade', text)
+    return m.group(1) if m else None
+
+
+def set_zapret_queue(text, on):
+    """Включить/выключить queue-правила zapret в forward-цепочке nft-конфига."""
+    lines = [l for l in text.splitlines() if "queue to 200" not in l]
+    if not on:
+        return "\n".join(lines) + "\n"
+    s = _nft_client_set(text)
+    up = _nft_uplink_if(text)
+    if not s or not up:
+        return text
+    q = ['        iifname { %s } oifname "%s" tcp dport { 80, 443, 8080, 8443 } queue to 200' % (s, up),
+         '        iifname { %s } oifname "%s" udp dport { 443, 50000, 50001 } queue to 200' % (s, up)]
+    out = []
+    in_fwd = False
+    inserted = False
+    for line in lines:
+        out.append(line)
+        if "chain forward" in line:
+            in_fwd = True
+        elif in_fwd and not inserted and "ct state established,related accept" in line:
+            out.extend(q)
+            inserted = True
+            in_fwd = False
+    return "\n".join(out) + "\n"
+
+
+def set_killswitch(text, on):
+    """Kill-switch: клиентский трафик только в туннель pcrvpn (on) или прямой выход разрешён."""
+    lines = text.splitlines()
+    idx = next((i for i, l in enumerate(lines) if '"pcrvpn"' in l and "accept" in l), None)
+    if idx is None:
+        return text
+    s = _nft_client_set(text)
+    up = _nft_uplink_if(text)
+    if not s or not up:
+        return text
+    nxt = idx + 1
+    if nxt >= len(lines):
+        return text
+    following = lines[nxt]
+    if '"pcrvpn"' in following:
+        return text
+    if on and re.search(r'iifname\s*\{[^}]*\}\s+accept\s*$', following.strip()):
+        lines[nxt] = '        iifname { %s } oifname "%s" drop' % (s, up)
+    elif not on and re.search(r'oifname\s+"[^"]+"\s+drop\s*$', following.strip()):
+        lines[nxt] = '        iifname { %s } accept' % s
+    return "\n".join(lines) + "\n"
+
+
+def validate_settings(st):
+    """Полная валидация запроса настроек ДО любых записей. {поле: ошибка}."""
+    errs = {}
+    def bad(k, msg):
+        errs[k] = msg
+    cur_hw = _read_kv_file(HOSTAPD_CONF).get("hw_mode", "g")
+    lan_now = st.get("lan_ip") if _valid_ipv4(st.get("lan_ip", "")) else _lan_ip()
+
+    for f in ("ap_hidden", "ap_open", "ap_wmm", "zapret_queue", "killswitch",
+              "vpn_enabled", "tailscale_enabled"):
+        if f in st and not isinstance(st[f], bool):
+            bad(f, "должно быть true/false")
+    if "ap_ssid" in st:
+        v = st["ap_ssid"]
+        if not isinstance(v, str) or not v.strip() or len(v.encode("utf-8")) > 32 or any(ord(c) < 32 for c in v):
+            bad("ap_ssid", "SSID: от 1 до 32 байт, без управляющих символов")
+    if st.get("ap_password") and not _printable(st["ap_password"], 8, 63):
+        bad("ap_password", "Пароль WiFi: 8–63 печатных символа ASCII (пусто — не менять)")
+    if "uplink_ssid" in st:
+        v = st["uplink_ssid"]
+        if not isinstance(v, str) or not v.strip() or len(v.encode("utf-8")) > 32 or any(ord(c) < 32 for c in v):
+            bad("uplink_ssid", "SSID аплинка: от 1 до 32 байт")
+    if st.get("uplink_password") and not _printable(st["uplink_password"], 8, 63):
+        bad("uplink_password", "Пароль аплинка: 8–63 печатных символа ASCII (пусто — не менять)")
+
+    ch = st.get("ap_channel")
+    ch_i = None
+    if ch is not None:
+        try:
+            ch_i = int(ch)
+        except Exception:
+            bad("ap_channel", "канал должен быть числом")
+    hw = st.get("ap_hw_mode", cur_hw)
+    if "ap_hw_mode" in st and st["ap_hw_mode"] not in ("g", "a"):
+        bad("ap_hw_mode", "режим: g (2,4 ГГц) или a (5 ГГц)")
+    if ch_i is not None:
+        if not (1 <= ch_i <= 14 or ch_i in _CHANNELS_5G):
+            bad("ap_channel", "несуществующий канал WiFi")
+        elif hw == "g" and ch_i > 14:
+            bad("ap_channel", "канал 5 ГГц при режиме g (2,4 ГГц)")
+        elif hw == "a" and ch_i < 36:
+            bad("ap_channel", "канал 2,4 ГГц при режиме a (5 ГГц)")
+    if "ap_country" in st and not _COUNTRY_RE.match(str(st["ap_country"])):
+        bad("ap_country", "страна: две заглавные буквы, напр. RU или NL")
+    if "ap_max_sta" in st:
+        try:
+            ms = int(st["ap_max_sta"])
+            if not (0 <= ms <= 2007):
+                bad("ap_max_sta", "0 (без ограничения) или 1–2007")
+        except Exception:
+            bad("ap_max_sta", "должно быть числом")
+
+    for f in ("pool_start", "pool_end"):
+        if f in st and not _valid_ipv4(st[f]):
+            bad(f, "невалидный IPv4-адрес")
+    if _valid_ipv4(st.get("pool_start", "")) and _valid_ipv4(st.get("pool_end", "")):
+        a, b = _ip_int(st["pool_start"]), _ip_int(st["pool_end"])
+        if a > b:
+            bad("pool_end", "конец пула меньше начала")
+        if lan_now and _valid_ipv4(lan_now):
+            pref = lan_now.rsplit(".", 1)[0]
+            if not (st["pool_start"].startswith(pref + ".") and st["pool_end"].startswith(pref + ".")):
+                bad("pool_start", "пул должен быть в подсети LAN (%s.0/24)" % pref)
+    if "lease" in st and not _LEASE_RE.match(str(st["lease"])):
+        bad("lease", "время аренды вида 12h, 7d, 30m или infinite")
+    if st.get("upstream_dns") and not _valid_ipv4(st["upstream_dns"]):
+        bad("upstream_dns", "невалидный IPv4 DNS-сервера")
+    if "lan_ip" in st and not _valid_ipv4(st["lan_ip"]):
+        bad("lan_ip", "невалидный IPv4-адрес роутера")
+
+    if st.get("zapret_args"):
+        v = st["zapret_args"]
+        if not isinstance(v, str) or "\x00" in v or len(v) > 8192:
+            bad("zapret_args", "стратегия: текст до 8192 символов без NUL")
+    if st.get("zapret_queue") and not Path(ZAPRET_BIN).is_file():
+        bad("zapret_queue", "zapret не установлен (переустановите профиль с ENABLE_ZAPRET=1)")
+    if st.get("vpn_conf"):
+        body = str(st["vpn_conf"])
+        missing = [p for p in _VPN_REQUIRED if not re.search(p, body, re.M)]
+        if missing:
+            bad("vpn_conf", "не WireGuard-конфиг: не хватает строк %s" % ", ".join(missing))
+    if st.get("killswitch") and '"pcrvpn"' not in _read_text(NFT_FILE):
+        bad("killswitch", "VPN-клиент не установлен (нет туннеля pcrvpn в файрволе)")
+    if "timezone" in st:
+        v = str(st["timezone"])
+        if not _TZ_RE.match(v) or ".." in v:
+            bad("timezone", "часовый пояс вида Europe/Moscow")
+    if "hostname" in st and not _HOST_RE.match(str(st["hostname"])):
+        bad("hostname", "имя хоста: буквы/цифры/дефис, до 63 символов")
+    return errs
+
+
+def _restart(unit):
+    return _exec([["systemctl", "restart", unit]])
+
+
+def _write_nft(text):
+    """Проверить nft -c (если nft есть) и атомарно заменить конфиг файрвола."""
+    tmp = NFT_FILE + ".tmp-pcr"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    try:
+        r = subprocess.run(["nft", "-c", "-f", tmp], capture_output=True, text=True, timeout=15)
+        if r.returncode != 0:
+            try:
+                os.remove(tmp)
+            except Exception:
+                pass
+            return False, ((r.stderr or r.stdout or "nft -c failed")[-400:])
+    except Exception:
+        pass  # nft нет в системе — пропускаем проверку, применит сам файрвол-сервис
+    os.replace(tmp, NFT_FILE)
+    return True, ""
+
+
+def apply_wifi(st):
+    updates = {}
+    if "ap_ssid" in st:
+        updates["ssid"] = st["ap_ssid"].strip()
+    if "ap_country" in st:
+        updates["country_code"] = st["ap_country"]
+    if "ap_channel" in st:
+        updates["channel"] = str(int(st["ap_channel"]))
+    if "ap_hw_mode" in st:
+        updates["hw_mode"] = st["ap_hw_mode"]
+    if "ap_hidden" in st:
+        updates["ignore_broadcast_ssid"] = "1" if st["ap_hidden"] else None
+    if "ap_max_sta" in st:
+        v = int(st["ap_max_sta"])
+        updates["max_num_sta"] = str(v) if v > 0 else None
+    if "ap_wmm" in st:
+        updates["wmm_enabled"] = "1" if st["ap_wmm"] else "0"
+    if st.get("ap_open"):
+        updates["wpa"] = "0"
+        updates["wpa_passphrase"] = None
+        updates["wpa_key_mgmt"] = None
+    elif st.get("ap_password"):
+        updates["wpa"] = "2"
+        updates["wpa_passphrase"] = st["ap_password"]
+        updates["wpa_key_mgmt"] = "WPA-PSK"
+    _atomic_write(HOSTAPD_CONF, _set_kv_lines(_read_text(HOSTAPD_CONF), updates))
+    if "ap_ssid" in st:
+        set_env_value("AP_SSID", st["ap_ssid"].strip())
+    if "ap_country" in st:
+        set_env_value("WIFI_COUNTRY", st["ap_country"])
+    return _restart("hostapd.service")
+
+
+def apply_dhcp(st):
+    cur = dhcp_settings()["range"] or {}
+    updates = {}
+    if any(k in st for k in ("pool_start", "pool_end", "lease")):
+        start = st.get("pool_start", cur.get("start", ""))
+        end = st.get("pool_end", cur.get("end", ""))
+        mask = st.get("pool_netmask", cur.get("netmask", "255.255.255.0"))
+        lease = st.get("lease", cur.get("lease", "12h"))
+        updates["dhcp-range"] = "%s,%s,%s,%s" % (start, end, mask, lease)
+    if st.get("upstream_dns"):
+        updates["server"] = st["upstream_dns"]
+    if updates:
+        _atomic_write(DNSMASQ_CONF, _set_kv_lines(_read_text(DNSMASQ_CONF), updates))
+    return _restart("dnsmasq.service")
+
+
+def apply_lan(st):
+    new_ip = str(st["lan_ip"])
+    text = _read_text(LAN_UP_SCRIPT)
+    new_text, n = re.subn(r"(ip addr add )\d+\.\d+\.\d+\.\d+(/24)", r"\g<1>%s/24" % new_ip, text)
+    if n == 0:
+        return False, "pc-router-lan-up.sh не найден или не содержит ip addr add"
+    _atomic_write(LAN_UP_SCRIPT, new_text, 0o755)
+    set_env_value("LAN_IP", new_ip)
+    out = ""
+    ok_all = True
+    if not any(k in st for k in ("pool_start", "pool_end")):
+        prefix = ".".join(new_ip.split(".")[:3])
+        ok2, out2 = apply_dhcp({"pool_start": prefix + ".100", "pool_end": prefix + ".249"})
+        ok_all = ok_all and ok2
+        out += out2
+    ok, out2 = _exec([["systemctl", "restart", "pc-router-lan.service"],
+                      ["systemctl", "restart", "pc-router-firewall.service"]])
+    return (ok_all and ok), out + out2
+
+
+def apply_uplink(st):
+    cmds = [["nmcli", "connection", "modify", "pc-router-uplink",
+             "802-11-wireless.ssid", st["uplink_ssid"].strip()]]
+    if st.get("uplink_password"):
+        cmds.append(["nmcli", "connection", "modify", "pc-router-uplink",
+                     "802-11-wireless-security.psk", st["uplink_password"]])
+    cmds.append(["nmcli", "connection", "up", "pc-router-uplink"])
+    return _exec(cmds, timeout=45)
+
+
+def apply_zapret(st):
+    outs = []
+    ok_all = True
+    if st.get("zapret_args"):
+        _atomic_write(ZAPRET_ARGS_FILE, str(st["zapret_args"]).rstrip() + "\n")
+        ok, out = _restart("pc-router-zapret.service")
+        ok_all = ok_all and ok
+        outs.append(out)
+    if "zapret_queue" in st:
+        set_env_value("ENABLE_ZAPRET", "1" if st["zapret_queue"] else "0")
+        text = _read_text(NFT_FILE)
+        new = set_zapret_queue(text, bool(st["zapret_queue"]))
+        if new != text:
+            wok, wout = _write_nft(new)
+            outs.append(wout)
+            if wok:
+                ok, out = _restart("pc-router-firewall.service")
+                ok_all = ok_all and ok
+                outs.append(out)
+            else:
+                ok_all = False
+    return ok_all, "".join(outs)
+
+
+def apply_vpn(st):
+    outs = []
+    ok_all = True
+    if st.get("vpn_conf"):
+        _atomic_write(VPN_CLIENT_CONF, sanitize_vpn_conf(st["vpn_conf"]), 0o600)
+        set_env_value("VPN_CLIENT_ENABLED", "1")
+    if "killswitch" in st:
+        set_env_value("VPN_CLIENT_KILLSWITCH", "1" if st["killswitch"] else "0")
+        text = _read_text(NFT_FILE)
+        new = set_killswitch(text, bool(st["killswitch"]))
+        if new != text:
+            wok, wout = _write_nft(new)
+            outs.append(wout)
+            if wok:
+                ok, out = _restart("pc-router-firewall.service")
+                ok_all = ok_all and ok
+                outs.append(out)
+            else:
+                ok_all = False
+    if "vpn_enabled" in st:
+        set_env_value("VPN_CLIENT_ENABLED", "1" if st["vpn_enabled"] else "0")
+        if st["vpn_enabled"]:
+            cmds = [["systemctl", "enable", "pc-router-vpnclient.service"],
+                    ["systemctl", "start", "pc-router-vpnclient.service"]]
+        else:
+            cmds = [["systemctl", "disable", "--now", "pc-router-vpnclient.service"]]
+        ok, out = _exec(cmds)
+        ok_all = ok_all and ok
+        outs.append(out)
+    elif st.get("vpn_conf"):
+        ok, out = _restart("pc-router-vpnclient.service")
+        ok_all = ok_all and ok
+        outs.append(out)
+    return ok_all, "".join(outs)
+
+
+def apply_tailscale(st):
+    if st["tailscale_enabled"]:
+        set_env_value("ENABLE_TAILSCALE", "1")
+        return _exec([["systemctl", "enable", "--now", "tailscaled.service"]])
+    set_env_value("ENABLE_TAILSCALE", "0")
+    return _exec([["systemctl", "disable", "--now", "tailscaled.service"]])
+
+
+def apply_system(st):
+    outs = []
+    ok_all = True
+    if "timezone" in st:
+        set_env_value("TIME_ZONE", st["timezone"])
+        ok, out = _exec([["timedatectl", "set-timezone", str(st["timezone"])]])
+        ok_all = ok_all and ok
+        outs.append(out)
+    if "hostname" in st:
+        ok, out = _exec([["hostnamectl", "set-hostname", str(st["hostname"])]])
+        ok_all = ok_all and ok
+        outs.append(out)
+    return ok_all, "".join(outs)
+
+
+def apply_settings(st):
+    plan = [
+        ("lan", ("lan_ip",), apply_lan),
+        ("dhcp", ("pool_start", "pool_end", "lease", "upstream_dns"), apply_dhcp),
+        ("wifi", ("ap_ssid", "ap_password", "ap_open", "ap_channel", "ap_hw_mode",
+                  "ap_country", "ap_hidden", "ap_max_sta", "ap_wmm"), apply_wifi),
+        ("uplink", ("uplink_ssid", "uplink_password"), apply_uplink),
+        ("zapret", ("zapret_args", "zapret_queue"), apply_zapret),
+        ("vpn", ("vpn_conf", "killswitch", "vpn_enabled"), apply_vpn),
+        ("tailscale", ("tailscale_enabled",), apply_tailscale),
+        ("system", ("timezone", "hostname"), apply_system),
+    ]
+    results = {}
+    known = set()
+    for _, keys, _fn in plan:
+        known.update(keys)
+    for name, keys, fn in plan:
+        if any(k in st for k in keys):
+            try:
+                ok, out = fn(st)
+            except Exception as e:
+                ok, out = False, str(e)
+            results[name] = {"ok": bool(ok), "output": str(out)[-400:]}
+    ignored = sorted(set(st) - known)
+    if ignored:
+        results["_ignored"] = {"ok": True, "output": "неизвестные поля проигнорированы: " + ", ".join(ignored)}
+    return results
+
+
 class Handler(BaseHTTPRequestHandler):
     def _run_service(self, action):
         """Применить действие панели фиксированным списком команд (без shell из запроса)."""
@@ -483,6 +1066,29 @@ class Handler(BaseHTTPRequestHandler):
         self._send(json.dumps({"ok": ok, "action": action, "output": out[-300:]}, ensure_ascii=False) + "\n",
                    "application/json; charset=utf-8")
 
+    def _api_settings(self, body=None):
+        if not self._check_admin():
+            self._send('{"ok":false,"error":"нужен ключ администратора панели"}\n',
+                       "application/json; charset=utf-8", 401)
+            return
+        if body is None:
+            self._send(json.dumps({"ok": True, "settings": effective_settings()},
+                                   ensure_ascii=False) + "\n", "application/json; charset=utf-8")
+            return
+        st = body.get("settings")
+        if not isinstance(st, dict):
+            self._send('{"ok":false,"error":"ожидался объект settings"}\n',
+                       "application/json; charset=utf-8", 400)
+            return
+        errs = validate_settings(st)
+        if errs:
+            self._send(json.dumps({"ok": False, "errors": errs}, ensure_ascii=False) + "\n",
+                       "application/json; charset=utf-8", 400)
+            return
+        results = apply_settings(st)
+        self._send(json.dumps({"ok": True, "applied": results}, ensure_ascii=False) + "\n",
+                   "application/json; charset=utf-8")
+
     def do_POST(self):
         path = self.path.partition("?")[0]
         length = int(self.headers.get("Content-Length") or 0)
@@ -491,6 +1097,9 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8")) if raw else {}
         except Exception:
             body = {}
+        if path == "/api/settings":
+            self._api_settings(body)
+            return
         if path in ("/api/wifi", "/api/network"):
             self._api_action(body)
             return
@@ -510,6 +1119,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path, _, query = self.path.partition("?")
+        if path == "/api/settings":
+            self._api_settings()
+            return
         if path == "/cgi-bin/pc-router-status.cgi":
             s = build_status()
             if "json" in query:

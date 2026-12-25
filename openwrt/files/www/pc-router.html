@@ -151,6 +151,9 @@
 .actbtn{cursor:pointer;background:rgba(59,130,246,.15);color:var(--txt);border:1px solid rgba(59,130,246,.45);border-radius:9px;padding:7px 14px;font-size:13px;font-weight:600}
 .actbtn:hover{background:rgba(59,130,246,.3)}
 .actbtn:disabled{opacity:.45;cursor:not-allowed}
+.setin{background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.4);color:var(--txt);border-radius:8px;padding:6px 9px;font-size:13px;min-width:180px}
+.setin::placeholder{color:var(--mut)}
+.setta{background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.4);color:var(--txt);border-radius:8px;padding:8px 10px;font-size:12px;font-family:ui-monospace,Consolas,monospace;width:100%;box-sizing:border-box}
 </style>
 </head>
 <body>
@@ -281,6 +284,43 @@
           <h3 style="margin:0 0 4px">VPN для всей сети</h3>
           <div style="margin-top:8px"><button class="actbtn" data-act="vpn_restart" onclick="apiAction('vpn_restart')">Перезапустить VPN-туннель</button></div>
         </div>
+        <h3 style="margin:20px 0 4px">Все настройки одной формой</h3>
+        <p class="cap">Меняйте и нажимайте «Сохранить» — применяется сразу, без огромных команд установщика. Пароли: пустое поле = не менять.</p>
+        <h4 style="margin:14px 0 4px">WiFi-точка доступа</h4>
+        <div class="rowline"><span class="lab">Имя сети (SSID)</span><span class="val"><input class="setin" id="in-ap-ssid" type="text" maxlength="32"></span></div>
+        <div class="rowline"><span class="lab">Пароль WiFi</span><span class="val"><input class="setin" id="in-ap-password" type="password" placeholder="пусто = не менять" autocomplete="new-password"></span></div>
+        <div class="rowline"><span class="lab">Открытая сеть</span><span class="val"><input id="in-ap-open" type="checkbox"> без пароля</span></div>
+        <div class="rowline"><span class="lab">Канал</span><span class="val"><input class="setin" id="in-ap-channel" type="number" min="1" max="209" style="min-width:90px"> <span class="small">(на одной радиокарте синхронизируется с аплинком при загрузке)</span></span></div>
+        <div class="rowline"><span class="lab">Режим</span><span class="val"><select class="setin" id="in-ap-hwmode"><option value="g">g — 2,4 ГГц</option><option value="a">a — 5 ГГц</option></select></span></div>
+        <div class="rowline"><span class="lab">Страна WiFi</span><span class="val"><input class="setin" id="in-ap-country" type="text" maxlength="2" style="min-width:70px" placeholder="RU"></span></div>
+        <div class="rowline"><span class="lab">Скрытая сеть</span><span class="val"><input id="in-ap-hidden" type="checkbox"> не транслировать SSID</span></div>
+        <div class="rowline"><span class="lab">Макс. клиентов</span><span class="val"><input class="setin" id="in-ap-maxsta" type="number" min="0" max="2007" style="min-width:90px" placeholder="0 = без ограничения"></span></div>
+        <div class="rowline"><span class="lab">WMM (скорость)</span><span class="val"><input id="in-ap-wmm" type="checkbox"> включён</span></div>
+        <h4 style="margin:14px 0 4px">DHCP и LAN</h4>
+        <div class="rowline"><span class="lab">Пул: начало</span><span class="val"><input class="setin" id="in-pool-start" type="text"></span></div>
+        <div class="rowline"><span class="lab">Пул: конец</span><span class="val"><input class="setin" id="in-pool-end" type="text"></span></div>
+        <div class="rowline"><span class="lab">Время аренды</span><span class="val"><input class="setin" id="in-lease" type="text" placeholder="12h, 7d, infinite"></span></div>
+        <div class="rowline"><span class="lab">DNS для клиентов</span><span class="val"><input class="setin" id="in-dns" type="text" placeholder="1.1.1.1"></span></div>
+        <div class="rowline"><span class="lab">IP роутера (LAN)</span><span class="val"><input class="setin" id="in-lan-ip" type="text"> <span class="small">(пул пересчитается в новой /24, если его не менять)</span></span></div>
+        <h4 style="margin:14px 0 4px">Подключение к основной сети (аплинк WiFi)</h4>
+        <div class="rowline"><span class="lab">SSID основной сети</span><span class="val"><input class="setin" id="in-uplink-ssid" type="text" maxlength="32"></span></div>
+        <div class="rowline"><span class="lab">Пароль основной сети</span><span class="val"><input class="setin" id="in-uplink-password" type="password" placeholder="пусто = не менять" autocomplete="new-password"></span></div>
+        <div id="set-zapret-box">
+          <h4 style="margin:14px 0 4px">Zapret</h4>
+          <div class="small" id="set-zapret-note" style="display:none">Zapret не установлен. Включите его при установке профиля: <code>ENABLE_ZAPRET=1</code>.</div>
+          <div class="rowline"><span class="lab">Очередь в файрволе</span><span class="val"><input id="in-zapret-queue" type="checkbox"> трафик клиентов через nfqws</span></div>
+          <div style="margin-top:6px"><textarea class="setta" id="in-zapret-args" rows="4" placeholder="стратегия nfqws (аргументы)"></textarea></div>
+        </div>
+        <h4 style="margin:14px 0 4px">VPN для всей сети и Tailscale</h4>
+        <div class="rowline"><span class="lab">VPN-клиент включён</span><span class="val"><input id="in-vpn-enabled" type="checkbox"> туннель pcrvpn</span></div>
+        <div class="rowline"><span class="lab">Kill-switch</span><span class="val"><input id="in-killswitch" type="checkbox"> без VPN интернет клиентам запрещён</span></div>
+        <div style="margin-top:6px"><textarea class="setta" id="in-vpn-conf" rows="4" placeholder="Вставьте сюда WireGuard-конфиг провайдера целиком, чтобы заменить текущий (пусто = не менять). Ключ обратно не показывается."></textarea></div>
+        <div class="rowline"><span class="lab">Tailscale включён</span><span class="val"><input id="in-tailscale-enabled" type="checkbox"> доступ к роутеру извне</span></div>
+        <h4 style="margin:14px 0 4px">Система</h4>
+        <div class="rowline"><span class="lab">Часовой пояс</span><span class="val"><input class="setin" id="in-timezone" type="text" list="tz-list" placeholder="Europe/Moscow"><datalist id="tz-list"><option value="Europe/Moscow"></option><option value="Europe/Amsterdam"></option><option value="Europe/Kyiv"></option><option value="Asia/Almaty"></option><option value="Asia/Tashkent"></option><option value="Asia/Baku"></option><option value="UTC"></option></datalist></span></div>
+        <div class="rowline"><span class="lab">Имя хоста</span><span class="val"><input class="setin" id="in-hostname" type="text" placeholder="pc-router"></span></div>
+        <div style="margin-top:14px"><button class="actbtn" id="btn-save-settings" onclick="saveSettings()">▸ Сохранить и применить всё</button></div>
+        <div class="small" id="set-result" style="margin-top:8px;white-space:pre-line"></div>
         <div class="small" style="margin-top:10px">Правки файлов <code>/etc/hostapd/pc-router.conf</code> и <code>/etc/dnsmasq.d/pc-router.conf</code> применяются кнопками выше. Значения здесь — то, что реально лежит в конфигах.</div>
       </div>
     </section>
@@ -438,6 +478,96 @@
       .then(function(j){ refresh(); if(!j.ok) alert('Действие не выполнено: ' + (j.output || j.error || 'неизвестно')); })
       .catch(function(e){ alert('Ошибка запроса: ' + e); });
   }
+  var settingsDirty = false;
+  var lastLanIp = '';
+  document.addEventListener('input', function(e){
+    if(e.target && e.target.id && e.target.id.indexOf('in-') === 0) settingsDirty = true;
+  });
+  function adminKey(){
+    var meta = document.querySelector('meta[name="pcr-admin"]');
+    return meta ? (meta.getAttribute('content') || '') : '';
+  }
+  function loadSettings(){
+    if(settingsDirty) return;
+    var key = adminKey(); if(!key) return;
+    fetch('/api/settings', {headers:{'X-PCR-Admin': key}})
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        if(!j.ok || !j.settings) return;
+        var s = j.settings;
+        function set(id, v){ var el = $(id); if(el && v !== undefined && v !== null) el.value = v; }
+        function chk(id, v){ var el = $(id); if(el) el.checked = !!v; }
+        set('in-ap-ssid', s.ap_ssid); set('in-ap-channel', s.ap_channel);
+        set('in-ap-country', s.ap_country || ''); set('in-ap-maxsta', s.ap_max_sta || '');
+        var hw = $('in-ap-hwmode'); if(hw && s.ap_hw_mode) hw.value = s.ap_hw_mode;
+        chk('in-ap-hidden', s.ap_hidden); chk('in-ap-wmm', s.ap_wmm);
+        if(s.dhcp_range){ set('in-pool-start', s.dhcp_range.start); set('in-pool-end', s.dhcp_range.end); set('in-lease', s.dhcp_range.lease); }
+        set('in-dns', s.upstream_dns);
+        set('in-lan-ip', s.lan_ip); lastLanIp = s.lan_ip || '';
+        set('in-uplink-ssid', s.uplink_ssid);
+        set('in-timezone', s.timezone); set('in-hostname', s.hostname);
+        set('in-zapret-args', s.zapret_args || '');
+        chk('in-zapret-queue', s.zapret_queue); chk('in-killswitch', s.vpn_killswitch);
+        chk('in-vpn-enabled', s.vpn_client && s.vpn_client.enabled);
+        chk('in-tailscale-enabled', s.tailscale_enabled);
+        var pw = $('in-ap-password'); if(pw) pw.placeholder = s.ap_password_set ? 'задан (пусто = не менять)' : 'пусто = не менять';
+        var up = $('in-uplink-password'); if(up) up.placeholder = s.uplink_password_set ? 'задан (пусто = не менять)' : 'пусто = не менять';
+        var zn = $('set-zapret-note'); if(zn) zn.style.display = s.zapret_installed ? 'none' : '';
+        var zb = $('in-zapret-queue'); if(zb) zb.disabled = !s.zapret_installed;
+      })
+      .catch(function(){});
+  }
+  function saveSettings(){
+    var key = adminKey();
+    var res = $('set-result');
+    if(!key){ if(res) res.textContent = 'Нет ключа администратора панели (переустановите профиль установщиком).'; return; }
+    function val(id){ var el = $(id); return el ? el.value.trim() : ''; }
+    function chk(id){ var el = $(id); return !!(el && el.checked); }
+    var stn = {};
+    stn.ap_ssid = val('in-ap-ssid');
+    if(val('in-ap-password')) stn.ap_password = val('in-ap-password');
+    if(chk('in-ap-open')) stn.ap_open = true;
+    if(val('in-ap-channel')) stn.ap_channel = parseInt(val('in-ap-channel'), 10);
+    stn.ap_hw_mode = $('in-ap-hwmode').value;
+    if(val('in-ap-country')) stn.ap_country = val('in-ap-country');
+    stn.ap_hidden = chk('in-ap-hidden'); stn.ap_wmm = chk('in-ap-wmm');
+    if(val('in-ap-maxsta')) stn.ap_max_sta = parseInt(val('in-ap-maxsta'), 10);
+    if(val('in-pool-start')) stn.pool_start = val('in-pool-start');
+    if(val('in-pool-end')) stn.pool_end = val('in-pool-end');
+    if(val('in-lease')) stn.lease = val('in-lease');
+    if(val('in-dns')) stn.upstream_dns = val('in-dns');
+    if(val('in-lan-ip') && val('in-lan-ip') !== lastLanIp) stn.lan_ip = val('in-lan-ip');
+    if(val('in-uplink-ssid')) stn.uplink_ssid = val('in-uplink-ssid');
+    if(val('in-uplink-password')) stn.uplink_password = val('in-uplink-password');
+    if(val('in-zapret-args')) stn.zapret_args = val('in-zapret-args');
+    stn.zapret_queue = chk('in-zapret-queue');
+    if(val('in-vpn-conf')) stn.vpn_conf = val('in-vpn-conf');
+    stn.killswitch = chk('in-killswitch');
+    stn.vpn_enabled = chk('in-vpn-enabled');
+    stn.tailscale_enabled = chk('in-tailscale-enabled');
+    if(val('in-timezone')) stn.timezone = val('in-timezone');
+    if(val('in-hostname')) stn.hostname = val('in-hostname');
+    if(res) res.textContent = 'Сохраняю и применяю…';
+    fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json','X-PCR-Admin':key}, body: JSON.stringify({settings: stn})})
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        settingsDirty = false;
+        if(!j.ok){
+          var errs = j.errors || {};
+          var lines = Object.keys(errs).map(function(k){ return '✗ ' + k + ': ' + errs[k]; });
+          if(res) res.textContent = 'Ничего не применено — исправьте ошибки:\n' + lines.join('\n');
+          return;
+        }
+        var applied = j.applied || {};
+        var lines2 = Object.keys(applied).map(function(k){
+          var a = applied[k];
+          return (a.ok ? '✓ ' : '✗ ') + k + (a.ok ? '' : ': ' + (a.output || 'ошибка'));
+        });
+        if(res) res.textContent = 'Готово. Применено:\n' + (lines2.join('\n') || '—');
+        refresh(); loadSettings();
+      })
+      .catch(function(e){ if(res) res.textContent = 'Ошибка запроса: ' + e; });
+  }
   function fillNetwork(s){
     var net = s.network || {}, ws = s.wifi_settings || {}, ds = s.dhcp_settings || {};
     function set(id, v){ var el = $(id); if(el) el.textContent = (v === undefined || v === null || v === '') ? '—' : v; }
@@ -495,6 +625,7 @@
 
   function render(s){
     fillNetwork(s);
+    loadSettings();
     var wan = s.wan || {}, wifi = s.wifi || {}, svc = s.services || {};
     var vpn = svc.vpn || {}, ddns = svc.ddns || {}, guest = svc.guest || {};
     var containers = svc.docker_containers || [];

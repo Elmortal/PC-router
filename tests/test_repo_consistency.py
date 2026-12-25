@@ -1076,13 +1076,208 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         for needle in ('id="sec-network"', 'id="nav-network"', "apiAction('wifi_apply')",
                        "apiAction('dhcp_rescan')", "apiAction('lan_rescan')",
                        "apiAction('vpn_restart')", "fillNetwork", 'meta[name="pcr-admin"]',
-                       'id="net-lan-ip"', 'id="ws-ap-ssid"', 'id="ds-range"'):
+                       'id="net-lan-ip"', 'id="ws-ap-ssid"', 'id="ds-range"',
+                       'id="in-ap-ssid"', 'id="in-ap-password"', 'id="in-ap-channel"',
+                       'id="in-pool-start"', 'id="in-lan-ip"', 'id="in-uplink-ssid"',
+                       'id="in-zapret-args"', 'id="in-vpn-conf"', 'id="btn-save-settings"',
+                       'saveSettings', 'loadSettings', '/api/settings'):
             self.assertIn(needle, html, needle)
 
     def test_desktop_installer_panel_admin_key(self):
         r = run(["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"])
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("PCR_ADMIN_KEY", r.stdout)
+        # Слепок полного конфига для панели: все функции из env — в env-файле.
+        for needle in ("AP_SSID='", "WIFI_COUNTRY='", "TIME_ZONE='",
+                       "ENABLE_TAILSCALE='", "ENABLE_ZAPRET='",
+                       "VPN_CLIENT_ENABLED='", "VPN_CLIENT_KILLSWITCH='",
+                       "PCR_ENV_FILE=/etc/pc-router/pc-router.env"):
+            self.assertIn(needle, r.stdout, needle)
+
+    def test_settings_validation_matrix(self):
+        mod = self._load_panel()
+        err = mod.validate_settings
+        self.assertEqual(err({"ap_ssid": "Home", "ap_password": "secret123", "ap_channel": 6,
+                              "ap_hw_mode": "g", "ap_country": "NL", "lease": "12h",
+                              "upstream_dns": "1.1.1.1", "ap_max_sta": 100}), {})
+        self.assertIn("ap_ssid", err({"ap_ssid": "x" * 33}))
+        self.assertIn("ap_ssid", err({"ap_ssid": "bad\nname"}))
+        self.assertIn("ap_password", err({"ap_password": "short"}))
+        self.assertIn("ap_channel", err({"ap_channel": 999, "ap_hw_mode": "a"}))
+        self.assertIn("ap_channel", err({"ap_channel": 36, "ap_hw_mode": "g"}))
+        self.assertIn("ap_channel", err({"ap_channel": 6, "ap_hw_mode": "a"}))
+        self.assertIn("ap_country", err({"ap_country": "rus"}))
+        self.assertIn("ap_country", err({"ap_country": "R1"}))
+        self.assertIn("ap_max_sta", err({"ap_max_sta": 99999}))
+        self.assertIn("lease", err({"lease": "soon"}))
+        self.assertIn("upstream_dns", err({"upstream_dns": "999.0.0.1"}))
+        self.assertIn("lan_ip", err({"lan_ip": "192.168.1"}))
+        self.assertIn("timezone", err({"timezone": "../etc"}))
+        self.assertIn("hostname", err({"hostname": "bad name!"}))
+        self.assertIn("pool_end", err({"pool_start": "192.168.5.200", "pool_end": "192.168.5.100"}))
+        self.assertIn("vpn_conf", err({"vpn_conf": "[Interface]\nPrivateKey=x\n"}))
+        self.assertIn("ap_hidden", err({"ap_hidden": "yes"}))
+
+    def test_settings_apply_to_configs(self):
+        import os as _os, stat as _stat, subprocess as _sp, tempfile as _tf
+        mod = self._load_panel()
+        calls = []
+        class _R:
+            returncode = 0; stdout = ""; stderr = ""
+        orig_run = _sp.run
+        _sp.run = lambda cmd, **kw: (calls.append(list(cmd)), _R())[1]
+        saved = {k: getattr(mod, k) for k in ("HOSTAPD_CONF", "DNSMASQ_CONF", "PCR_ENV_FILE",
+                                              "NFT_FILE", "LAN_UP_SCRIPT", "ZAPRET_ARGS_FILE",
+                                              "ZAPRET_BIN", "VPN_CLIENT_CONF")}
+        try:
+            with _tf.TemporaryDirectory() as td_s:
+                td = Path(td_s)
+                (td / "hostapd.conf").write_text(
+                    "interface=wlanap0\ndriver=nl80211\nssid=OldNet\ncountry_code=NL\n"
+                    "hw_mode=g\nchannel=6\nieee80211n=1\nwmm_enabled=1\n"
+                    "wpa=2\nwpa_passphrase=oldsecret1\nwpa_key_mgmt=WPA-PSK\n")
+                (td / "dnsmasq.conf").write_text(
+                    "interface=enp4s0\ninterface=wlanap0\nbind-interfaces\n"
+                    "dhcp-range=192.168.5.100,192.168.5.200,255.255.255.0,12h\nserver=192.168.0.1\n")
+                (td / "lan-up.sh").write_text(
+                    "#!/bin/sh\nip addr add 192.168.5.1/24 dev enp4s0\nip addr add 192.168.5.1/24 dev wlanap0\n")
+                (td / "pc-router.env").write_text(
+                    "LAN_IP='192.168.5.1'\nAP_SSID='OldNet'\nWIFI_COUNTRY='NL'\n"
+                    "TIME_ZONE='Europe/Amsterdam'\nENABLE_TAILSCALE='1'\nENABLE_ZAPRET='0'\n")
+                (td / "pc-router.nft").write_text(
+                    'table ip pcrouter {\n chain postrouting { oifname "enx1" masquerade }\n'
+                    ' chain forward {\n  ct state established,related accept\n'
+                    '  iifname { "enp4s0", "wlanap0", "wg0", "tailscale0" } accept\n }\n}\n')
+                (td / "nfqws.args").write_text("--filter-tcp=80 --dpi-desync=fake\n")
+                (td / "nfqws").write_text("bin")
+                mod.HOSTAPD_CONF = str(td / "hostapd.conf")
+                mod.DNSMASQ_CONF = str(td / "dnsmasq.conf")
+                mod.PCR_ENV_FILE = str(td / "pc-router.env")
+                mod.NFT_FILE = str(td / "pc-router.nft")
+                mod.LAN_UP_SCRIPT = str(td / "lan-up.sh")
+                mod.ZAPRET_ARGS_FILE = str(td / "nfqws.args")
+                mod.ZAPRET_BIN = str(td / "nfqws")
+                mod.VPN_CLIENT_CONF = str(td / "pcrvpn.conf")
+                vpn_conf = ("[Interface]\nPrivateKey = K\nAddress = 10.8.0.2/32\nDNS = 1.1.1.1\n"
+                            "PostUp = echo SHOULD_NOT_SURVIVE\n\n[Peer]\nPublicKey = P\n"
+                            "Endpoint = vpn.example:51820\nAllowedIPs = 0.0.0.0/0\nTable = off\n")
+                st = {"ap_ssid": "NewNet", "ap_password": "newsecret9", "ap_channel": 36,
+                      "ap_hw_mode": "a", "ap_country": "RU", "ap_hidden": True, "ap_max_sta": 50,
+                      "pool_start": "192.168.5.110", "pool_end": "192.168.5.190", "lease": "7d",
+                      "upstream_dns": "8.8.8.8", "zapret_args": "--filter-tcp=443 --dpi-desync=fake",
+                      "zapret_queue": True, "vpn_conf": vpn_conf, "tailscale_enabled": False,
+                      "timezone": "Europe/Moscow", "hostname": "pc-router-2"}
+                res = mod.apply_settings(st)
+                for g in ("wifi", "dhcp", "zapret", "vpn", "tailscale", "system"):
+                    self.assertTrue(res[g]["ok"], (g, res[g]))
+                h = (td / "hostapd.conf").read_text()
+                self.assertIn("ssid=NewNet", h)
+                self.assertIn("wpa_passphrase=newsecret9", h)
+                self.assertIn("channel=36", h)
+                self.assertIn("hw_mode=a", h)
+                self.assertIn("country_code=RU", h)
+                self.assertIn("ignore_broadcast_ssid=1", h)
+                self.assertIn("max_num_sta=50", h)
+                self.assertIn("driver=nl80211", h)  # чужие строки сохранены
+                self.assertIn("ieee80211n=1", h)
+                d = (td / "dnsmasq.conf").read_text()
+                self.assertIn("dhcp-range=192.168.5.110,192.168.5.190,255.255.255.0,7d", d)
+                self.assertIn("server=8.8.8.8", d)
+                self.assertIn("interface=enp4s0", d)
+                nft = (td / "pc-router.nft").read_text()
+                self.assertEqual(nft.count("queue to 200"), 2)
+                self.assertIn("--dpi-desync=fake", (td / "nfqws.args").read_text())
+                vc = (td / "pcrvpn.conf").read_text()
+                self.assertNotIn("SHOULD_NOT_SURVIVE", vc)
+                self.assertNotIn("Table = off", vc)
+                self.assertEqual(_stat.S_IMODE(_os.stat(td / "pcrvpn.conf").st_mode) & 0o077, 0)
+                env = mod.read_env_file()
+                self.assertEqual(env["AP_SSID"], "NewNet")
+                self.assertEqual(env["ENABLE_TAILSCALE"], "0")
+                self.assertEqual(env["ENABLE_ZAPRET"], "1")
+                es = mod.effective_settings()
+                self.assertEqual(es["ap_ssid"], "NewNet")
+                self.assertTrue(es["ap_password_set"])
+                self.assertNotIn("newsecret9", repr(es))  # пароль наружу не течёт
+                self.assertNotIn("PrivateKey", repr(es["vpn_client"]))
+                self.assertIn(["systemctl", "restart", "hostapd.service"], calls)
+                # Смена LAN IP: lan-up, env и пул пересчитываются
+                res2 = mod.apply_settings({"lan_ip": "192.168.9.1"})
+                self.assertTrue(res2["lan"]["ok"], res2)
+                lu = (td / "lan-up.sh").read_text()
+                self.assertEqual(lu.count("ip addr add 192.168.9.1/24"), 2)
+                self.assertEqual(mod.read_env_file()["LAN_IP"], "192.168.9.1")
+                d2 = (td / "dnsmasq.conf").read_text()
+                self.assertIn("dhcp-range=192.168.9.100,192.168.9.249", d2)
+                # Открытая сеть: wpa_passphrase убирается
+                res3 = mod.apply_settings({"ap_open": True})
+                self.assertTrue(res3["wifi"]["ok"], res3)
+                h3 = (td / "hostapd.conf").read_text()
+                self.assertIn("wpa=0", h3)
+                self.assertNotIn("wpa_passphrase", h3)
+        finally:
+            _sp.run = orig_run
+            for k, v in saved.items():
+                setattr(mod, k, v)
+
+    def test_settings_api_http(self):
+        import http.client, http.server, json as _json, subprocess as _sp, tempfile as _tf, threading as _th
+        mod = self._load_panel()
+        class _R:
+            returncode = 0; stdout = ""; stderr = ""
+        orig_run, orig_key = _sp.run, mod.PCR_ADMIN_KEY
+        _sp.run = lambda cmd, **kw: _R()
+        saved = {k: getattr(mod, k) for k in ("HOSTAPD_CONF", "PCR_ENV_FILE")}
+        with _tf.TemporaryDirectory() as td_s:
+            td = Path(td_s)
+            (td / "hostapd.conf").write_text("ssid=OldNet\nchannel=6\nhw_mode=g\nwpa_passphrase=topsecret1\n")
+            (td / "pc-router.env").write_text("LAN_IP='192.168.5.1'\n")
+            mod.HOSTAPD_CONF = str(td / "hostapd.conf")
+            mod.PCR_ENV_FILE = str(td / "pc-router.env")
+            mod.PCR_ADMIN_KEY = "apikey123"
+            srv = http.server.HTTPServer(("127.0.0.1", 0), mod.Handler)
+            port = srv.server_address[1]
+            _th.Thread(target=srv.serve_forever, daemon=True).start()
+            def call(method, path, body=None, key=None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                headers = {"Content-Type": "application/json"}
+                if key: headers["X-PCR-Admin"] = key
+                conn.request(method, path, body=_json.dumps(body) if body is not None else None, headers=headers)
+                r = conn.getresponse(); data = r.read().decode(); conn.close()
+                return r.status, data
+            try:
+                self.assertEqual(call("GET", "/api/settings")[0], 401)
+                code, out = call("GET", "/api/settings", key="apikey123")
+                self.assertEqual(code, 200)
+                self.assertIn("OldNet", out)
+                self.assertNotIn("topsecret1", out)
+                self.assertEqual(call("POST", "/api/settings", {"settings": {"ap_ssid": "X"}}, key=None)[0], 401)
+                code, out = call("POST", "/api/settings", {"settings": {"ap_channel": 999}}, key="apikey123")
+                self.assertEqual(code, 400)
+                self.assertIn("OldNet", (td / "hostapd.conf").read_text())  # битый запрос ничего не меняет
+                code, out = call("POST", "/api/settings", {"settings": {"ap_ssid": "ViaApi"}}, key="apikey123")
+                self.assertEqual(code, 200)
+                self.assertTrue(_json.loads(out)["applied"]["wifi"]["ok"])
+                self.assertIn("ssid=ViaApi", (td / "hostapd.conf").read_text())
+            finally:
+                srv.shutdown(); srv.server_close()
+                _sp.run, mod.PCR_ADMIN_KEY = orig_run, orig_key
+                for k, v in saved.items():
+                    setattr(mod, k, v)
+
+    def test_env_value_quote_roundtrip(self):
+        import tempfile as _tf
+        mod = self._load_panel()
+        orig = mod.PCR_ENV_FILE
+        try:
+            with _tf.TemporaryDirectory() as td_s:
+                mod.PCR_ENV_FILE = str(Path(td_s) / "pc-router.env")
+                mod.set_env_value("AP_SSID", "O'Brien Net")
+                self.assertEqual(mod.read_env_file()["AP_SSID"], "O'Brien Net")
+                mod.set_env_value("AP_SSID", "Plain")
+                self.assertEqual(mod.read_env_file()["AP_SSID"], "Plain")
+        finally:
+            mod.PCR_ENV_FILE = orig
 
     def test_panel_lan_ip_env_preferred(self):
         mod = self._load_panel()
