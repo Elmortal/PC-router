@@ -256,7 +256,7 @@ print_json() {
           uptime_seconds:$uptime_seconds, storage_usage:$storage_usage, storage_entries:$storage_entries,
           urls:{home_assistant:$ha_url, filebrowser:$fb_url},
           wan:{device:$wan_dev, ip:$wan_ip, rx_bytes:$rx_bytes, tx_bytes:$tx_bytes},
-          wifi:{ap_ssid:$ap_ssid, uplink_ssid:$uplink_ssid, signal_dbm:$wifi_signal, clients:$wifi_clients, ap_iface:$wifi_ap_iface, ap_up:$wifi_ap_up, sta_iface:$wifi_sta_iface},network:{},wifi_settings:null,dhcp_settings:null,version:null,
+          wifi:{ap_ssid:$ap_ssid, uplink_ssid:$uplink_ssid, signal_dbm:$wifi_signal, clients:$wifi_clients, ap_iface:$wifi_ap_iface, ap_up:$wifi_ap_up, sta_iface:$wifi_sta_iface},network:{},wifi_settings:null,dhcp_settings:null,version:null,panel_api:true,
           clients:$clients,
           services:{docker_containers:$docker_containers,
                     vpn:{enabled:$vpn_enabled, initialized:$vpn_initialized, peers:$vpn_peers, port:$vpn_port},

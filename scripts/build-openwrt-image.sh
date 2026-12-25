@@ -119,6 +119,7 @@ MUST_PACKAGES=(
 # kmod-virtio-net: в 24.10.6 для x86/64 такого пакета нет (Unknown package) —
 # virtio-драйверы в образе ядра x86/64 уже есть; на других версиях подтянется.
 OPTIONAL_PACKAGES=(
+    etherwake luci-app-wol
     dockerd luci-app-dockerman docker-compose
     samba4-server luci-app-samba4
     avahi-daemon avahi-daemon-service-http avahi-utils

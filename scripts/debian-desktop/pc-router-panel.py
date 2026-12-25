@@ -577,6 +577,7 @@ def build_status():
         traffic_totals = {"rx_bytes": wan["rx_bytes"], "tx_bytes": wan["tx_bytes"]}
     return {
         "mode": "debian",
+        "panel_api": True,
         "version": panel_version(),
         "lan_ip": lan_ip,
         "hostname": socket.gethostname(),
