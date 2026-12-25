@@ -81,7 +81,7 @@ cp -a "$GEN_DIR"/. "$OVERLAY_DIR/"
 
 # Zapret (nfqws): статичный бинарник из исходников bol-van/zapret.
 # В tarball релизов готового бинарника нет (только в release-asset'ах), поэтому
-# собираем сами: gcc -static. Нужны хостовые либы: zlib1g-dev, libmnl-dev,
+# собираем сами: gcc -static. Нужны хостовые либы: zlib1g-dev, libcap-dev, libmnl-dev,
 # libnetfilter-queue-dev (в CI их ставит workflow; локально — при наличии).
 # Бинарник кладётся всегда; служба zapret по умолчанию выключена и включается
 # чекбоксом «трафик клиентов через nfqws» в панели. ZAPRET_REQUIRED=1 — упасть
@@ -132,7 +132,7 @@ if [ ! -x "$zapret_bin" ]; then
         [ -d "$src_dir/lists" ] && cp -a "$src_dir/lists" "$zapret_cache/lists" && cp -a "$src_dir/lists/." "$OVERLAY_DIR/opt/zapret/lists/" 2>/dev/null || true
         echo "zapret: nfqws ($ZAPRET_VERSION_PIN, static) собран и в образе"
     else
-        echo "ВНИМАНИЕ: zapret (nfqws) не собран — в образе его не будет (нужны gcc, zlib1g-dev, libmnl-dev, libnetfilter-queue-dev и сеть до github.com)" >&2
+        echo "ВНИМАНИЕ: zapret (nfqws) не собран — в образе его не будет (нужны gcc, zlib1g-dev, libcap-dev, libmnl-dev, libnetfilter-queue-dev и сеть до github.com)" >&2
         [ "${ZAPRET_REQUIRED:-0}" = "1" ] && { echo "ZAPRET_REQUIRED=1: падаем, чтобы релиз не ушёл без zapret" >&2; exit 1; }
     fi
     rm -rf build/zapret-work
