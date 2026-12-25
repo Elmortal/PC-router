@@ -88,17 +88,43 @@ cp -a "$GEN_DIR"/. "$OVERLAY_DIR/"
 # при неудаче (ставит CI), иначе — громкое предупреждение и образ без zapret.
 ZAPRET_VERSION_PIN="${ZAPRET_VERSION:-v72.13}"
 zapret_bin="$OVERLAY_DIR/opt/zapret/nfqws"
+# Сборка nfqws (статичная). libnfnetlink-dev в Ubuntu не поставляет .a
+# (только .so), поэтому статичный libnfnetlink собираем из исходников сами
+# и подмешиваем абсолютным путём через LIBS_LINUX; у zlib/libmnl/
+# libnetfilter_queue .a в dev-пакетах есть. Фsyslog сборки при ошибке
+# дублируется в ::error:: — видно в аннотациях упавшего run'а в GitHub.
+build_nfqws() {
+    local work="$1" src_dir nf_a
+    curl -fsSL -o "$work/libnfnetlink.tar.bz2" \
+        "https://downloads.openwrt.org/sources/libnfnetlink-1.0.2.tar.bz2" || return 1
+    tar -xjf "$work/libnfnetlink.tar.bz2" -C "$work" || return 1
+    (cd "$work/libnfnetlink-1.0.2" && ./configure --enable-static --disable-shared >/dev/null 2>&1 \
+        && make -j"$(nproc)" >/dev/null 2>&1) || return 1
+    nf_a="$work/libnfnetlink-1.0.2/src/.libs/libnfnetlink.a"
+    [ -f "$nf_a" ] || return 1
+    src_dir="$(echo "$work"/zapret-*)"
+    [ -d "$src_dir/nfq" ] || return 1
+    if ! (cd "$src_dir" && CFLAGS="-static" LDFLAGS="-static" make -C nfq nfqws CC=gcc \
+            LIBS_LINUX="-lz -lnetfilter_queue $nf_a -lmnl" > "$work/make.log" 2>&1); then
+        echo "::error title=zapret-build::nfqws make failed, last lines:"
+        tail -n 25 "$work/make.log" | sed 's/^/::error title=zapret-build::/'
+        return 1
+    fi
+    echo "::notice title=zapret-build::nfqws built OK"
+    return 0
+}
 if [ ! -x "$zapret_bin" ]; then
     zapret_cache="build/zapret-cache-$ZAPRET_VERSION_PIN"
+    zapret_work_abs="$(pwd)/build/zapret-work"
     mkdir -p "$zapret_cache" build/zapret-work "$OVERLAY_DIR/opt/zapret/lists"
-    rm -rf build/zapret-work/zapret-* 2>/dev/null || true
+    rm -rf build/zapret-work/zapret-* build/zapret-work/libnfnetlink-1.0.2 2>/dev/null || true
     if [ -x "$zapret_cache/nfqws" ]; then
         install -m 0755 "$zapret_cache/nfqws" "$zapret_bin"
         [ -d "$zapret_cache/lists" ] && cp -a "$zapret_cache/lists/." "$OVERLAY_DIR/opt/zapret/lists/" 2>/dev/null || true
         echo "zapret: взят кэш $zapret_cache/nfqws"
     elif curl -fsSL -o build/zapret-work/src.tar.gz "https://codeload.github.com/bol-van/zapret/tar.gz/refs/tags/$ZAPRET_VERSION_PIN" \
         && tar -xzf build/zapret-work/src.tar.gz -C build/zapret-work \
-        && (cd build/zapret-work/zapret-* && CFLAGS="-static" LDFLAGS="-static" DEBIAN_FRONTEND=noninteractive make -C nfq nfqws CC=gcc); then
+        && build_nfqws "$zapret_work_abs"; then
         src_dir="$(echo build/zapret-work/zapret-*)"
         mkdir -p "$OVERLAY_DIR/opt/zapret"
         install -m 0755 "$src_dir/nfq/nfqws" "$zapret_bin"
