@@ -136,7 +136,7 @@ print_json() {
         wifi_ap_up="true"
     fi
 
-    # Верхний уровень хранилища для карточки на панели (паритет с Debian-панелью):
+    # Верхний уровень хранилища для карточки на панели:
     # каталоги первыми, затем файлы с размерами; скрытые не показываем; лимит 24.
     local storage_entries_json="[]" se_count=0 se_base se_path se_name se_size se_dir se_pass
     se_base="$(pcr_storage_base)"
@@ -160,7 +160,7 @@ print_json() {
         done
     done
 
-    # Итоги трафика с загрузки системы (паритет с Debian-панелью; null без WAN)
+    # Итоги трафика с загрузки системы (null без WAN)
     local traffic_totals_json="null"
     [ -n "$wan_dev" ] && traffic_totals_json="{\"rx_bytes\":$rx,\"tx_bytes\":$tx}"
 

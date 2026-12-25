@@ -250,7 +250,6 @@
         <p class="cap">Подключение к главному роутеру и объём трафика</p>
         <div class="rowline"><span class="lab">Аплинк WiFi</span><span class="val" id="st-uplink2">—</span></div>
         <div class="tile" id="tile-traffic-quick"><span class="nm">Статистика трафика</span><span class="hint">LuCI → Status</span><a class="go" href="/cgi-bin/luci/admin/status">открыть →</a></div>
-        <div class="small" id="internet-hint-file" style="display:none">Счётчики — в плитке «Статистика трафика» ниже (считаются панелью по интерфейсу аплинка).</div>
       </div>
     </section>
 
@@ -259,14 +258,13 @@
         <h2>WiFi</h2>
         <p class="cap">Точка доступа этого роутера</p>
         <div class="tile" id="tile-wifi-settings"><span class="nm">WiFi настройки</span><span class="hint">LuCI</span><a class="go" href="/cgi-bin/luci/admin/network/wireless">открыть →</a></div>
-        <div class="small" id="wifi-file-hint" style="display:none">Файл точки доступа: <code>/etc/hostapd/pc-router.conf</code> · после правок: <code>sudo systemctl restart hostapd</code>. Канал и режим (2,4/5 ГГц) синхронизируются с WiFi-подключением к главному роутеру при каждой загрузке.</div>
       </div>
     </section>
 
     <section id="sec-network" style="display:none">
       <div class="card">
         <h2>Сеть — подробные настройки</h2>
-        <p class="cap">LAN, точка доступа, DHCP/DNS — текущие значения и кнопки применения (Debian-профиль)</p>
+        <p class="cap">LAN, точка доступа, DHCP/DNS — текущие значения и кнопки применения</p>
         <div id="net-admin-hint" class="small" style="display:none">Кнопки действий недоступны: нет ключа администратора панели (переустановите профиль установщиком — ключ пишется в <code>/etc/pc-router/pc-router.env</code>).</div>
         <h3 style="margin:12px 0 4px">LAN-интерфейс</h3>
         <div class="rowline"><span class="lab">IP-адрес роутера</span><span class="val" id="net-lan-ip">—</span></div>
@@ -671,7 +669,7 @@
   function doUpdate(){
     var key = adminKey();
     if(!key){ alert('Нет ключа администратора панели.'); return; }
-    if(!confirm('Обновить систему до последнего релиза? На OpenWrt устройство перезагрузится после sysupgrade; на Debian обновятся файлы панели.')) return;
+    if(!confirm('Обновить систему до последнего релиза? Устройство перезагрузится после sysupgrade, конфиги и данные хранилища сохранятся.')) return;
     var stEl = $('upd-status'); if(stEl) stEl.textContent = 'обновляю…';
     fetch(apiUrl('/api/update'), {method:'POST', headers:{'Content-Type':'application/json','X-PCR-Admin':key}, body: JSON.stringify({})})
       .then(function(r){ return r.json(); })
@@ -871,15 +869,14 @@
       .catch(function(e){ st.textContent = 'Ошибка: ' + e; });
   }
   function fillNetwork(s){
-    if(s.mode !== 'debian' && s.panel_api) apiPrefix = '/cgi-bin/pc-router-api.cgi?r=';
+    if(s.panel_api) apiPrefix = '/cgi-bin/pc-router-api.cgi?r=';
     var net = s.network || {}, ws = s.wifi_settings || {}, ds = s.dhcp_settings || {};
     var svEl = $('sys-version'); if(svEl) svEl.textContent = s.version || '—';
-    var ub = $('btn-check-update'); if(ub) ub.style.display = (s.mode === 'debian') ? '' : 'none';
-    var ub2 = $('btn-do-update'); if(ub2 && s.mode !== 'debian') ub2.style.display = 'none';
-    if(!updChecked && s.mode === 'debian') checkUpdate(false);
-    var scb = $('sys-cmd-block'); if(scb) scb.style.display = (s.mode === 'debian') ? '' : 'none';
-    var spr = $('sys-power-row'); if(spr) spr.style.display = (s.mode === 'debian' || s.panel_api) ? '' : 'none';
-    if(s.mode === 'debian') loadSysCmd(false);
+    var ub = $('btn-check-update'); if(ub) ub.style.display = '';
+    if(!updChecked) checkUpdate(false);
+    var scb = $('sys-cmd-block'); if(scb) scb.style.display = '';
+    var spr = $('sys-power-row'); if(spr) spr.style.display = s.panel_api ? '' : 'none';
+    loadSysCmd(false);
     function set(id, v){ var el = $(id); if(el) el.textContent = (v === undefined || v === null || v === '') ? '—' : v; }
     set('net-lan-ip', net.lan_ip); set('net-lan-iface', net.lan_iface); set('net-lan-mac', net.lan_mac); set('net-mtu', net.mtu);
     set('ws-ap-ssid', ws.ap_ssid); set('ws-ap-pass', ws.exists ? (ws.ap_password_set ? 'да' : 'нет') : '—');
@@ -947,7 +944,7 @@
     if(lu) lu.textContent = new Date().toLocaleTimeString('ru-RU', {hour:'2-digit', minute:'2-digit', second:'2-digit'});
     var mb = $('mode-badge');
     if(mb){
-      var modeNames = {'debian':'Debian + KDE', 'routed':'Routed NAT', 'bridged':'Bridged', 'wired':'Wired WAN'};
+      var modeNames = {'routed':'Routed NAT', 'bridged':'Bridged', 'wired':'Wired WAN'};
       mb.textContent = modeNames[s.mode] || s.mode || '—';
     }
     var ver = (s.build && s.build.tag && s.build.tag !== 'none') ? s.build.tag
@@ -1008,20 +1005,13 @@
     if(svc.traffic_stats){
       var tt = svc.traffic_totals || null;
       var ttxt = tt ? ('↓ ' + fmtBytes(tt.rx_bytes) + ' · ↑ ' + fmtBytes(tt.tx_bytes) + ' с загрузки системы') : 'nlbwmon в LuCI';
-      tile(list, 'Статистика трафика', 'ok', ttxt, (s.mode === 'debian' ? null : '/cgi-bin/luci/admin/status'));
+      tile(list, 'Статистика трафика', 'ok', ttxt, '/cgi-bin/luci/admin/status');
     }
-    var tws = $('tile-wifi-settings'); if(tws) tws.style.display = (s.mode === 'debian') ? 'none' : '';
-    if(s.mode !== 'debian' && s.panel_api) apiPrefix = '/cgi-bin/pc-router-api.cgi?r=';
-    var netSec = $('sec-network'); if(netSec) netSec.style.display = (s.mode === 'debian' || s.panel_api) ? '' : 'none';
-    var navNet = $('nav-network'); if(navNet) navNet.style.display = (s.mode === 'debian' || s.panel_api) ? '' : 'none';
-    var ttq = $('tile-traffic-quick'); if(ttq) ttq.style.display = (s.mode === 'debian') ? 'none' : '';
-    if(s.mode === 'debian'){
-      document.querySelectorAll('.luci-link').forEach(function(el){ el.style.display = 'none'; });
-      var sun = $('sys-update-note'); if(sun) sun.style.display = 'none';
-      var fl = $('footer-luci'); if(fl) fl.style.display = 'none';
-      var wh = $('wifi-file-hint'); if(wh) wh.style.display = '';
-      var ih = $('internet-hint-file'); if(ih) ih.style.display = '';
-    }
+    var tws = $('tile-wifi-settings'); if(tws) tws.style.display = '';
+    if(s.panel_api) apiPrefix = '/cgi-bin/pc-router-api.cgi?r=';
+    var netSec = $('sec-network'); if(netSec) netSec.style.display = s.panel_api ? '' : 'none';
+    var navNet = $('nav-network'); if(navNet) navNet.style.display = s.panel_api ? '' : 'none';
+    var ttq = $('tile-traffic-quick'); if(ttq) ttq.style.display = '';
     if(svc.upnp) tile(list, 'UPnP', 'ok', 'для игр и приложений в LAN', null);
     if(svc.relay && svc.relay.enabled) tile(list, 'Релей frp (KeenDNS-аналог)', 'ok', (svc.relay.server||'') + ' · HA :' + (svc.relay.ha_remote_port||'') + ' · панель :' + (svc.relay.panel_remote_port||''), null);
     if(svc.cloudflare_tunnel) tile(list, 'Cloudflare Tunnel', 'ok', 'домен из Zero Trust → HA/панель (без VPS)', null);
@@ -1045,7 +1035,7 @@
       ? ('DDNS включён: ' + (ddns.domain||'—'))
       : 'DDNS выключен: для подключения извне понадобится DDNS-домен или публичный IP.';
 
-    $('st-storage').textContent = s.storage_mounted ? 'Смонтировано' : (s.mode === 'debian' ? 'Хранилище НЕ смонтировано' : 'Внутренний fallback');
+    $('st-storage').textContent = s.storage_mounted ? 'Смонтировано' : 'Внутренний fallback';
     var m = /used=(\d+)%/.exec(s.storage_usage || '');
     $('storage-bar-fill').style.width = m ? m[1] + '%' : '0%';
     $('storage-text').textContent = (s.storage_usage || '—') + ' · путь: ' + (s.storage || '—');

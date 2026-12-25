@@ -1,6 +1,6 @@
 #!/usr/bin/env lua
 -- PC-router (OpenWrt): API веб-панели.
--- Тот же контракт, что у Debian-панели (/api/settings, /api/config-files,
+-- Контракт, который ожидает страница панели pc-router.html (/api/settings, /api/config-files,
 -- /api/network), чтобы одна страница pc-router.html работала на обоих
 -- профилях. Вызывается CGI-обёрткой /cgi-bin/pc-router-api.cgi (.cgi=/bin/sh),
 -- маршрут передаётся параметром ?r=/api/... Авторизация — токен из
@@ -15,7 +15,7 @@ local CFG_DIR = os.getenv("PCR_CFG_DIR") or "/etc/config"
 local BUILD_INFO = os.getenv("PCR_BUILD_INFO_FILE") or "/etc/pc-router/build-info.env"
 
 -- Zapret (nfqws), VPN-клиент провайдера, веб-обновление: те же пути, что в
--- Debian-профиле (аргументы/бинарник zapret, конфиг WireGuard-клиента).
+-- (аргументы/бинарник zapret, конфиг WireGuard-клиента).
 local ZAPRET_BIN = os.getenv("PCR_ZAPRET_BIN") or "/opt/zapret/nfqws"
 local ZAPRET_ARGS_FILE = os.getenv("PCR_ZAPRET_ARGS_FILE") or "/etc/zapret/nfqws.args"
 local ZAPRET_NFT = os.getenv("PCR_ZAPRET_NFT") or "/etc/zapret/pc-router-queue.nft"
@@ -24,7 +24,7 @@ local VPN_DIR = os.getenv("PCR_VPN_DIR") or "/etc/pc-router/vpn"
 local VPN_POINTER = VPN_DIR .. "/current"
 local KILLSWITCH_NFT = os.getenv("PCR_KILLSWITCH_NFT") or "/etc/pc-router/pcrvpn-killswitch.nft"
 local UPDATE_BIN = os.getenv("PCR_UPDATE_BIN") or "/usr/sbin/pc-router-update"
--- Очередь zapret: отдельная таблица inet (как Debian: tcp 80/443/8080/8443,
+-- Очередь zapret: отдельная таблица inet (tcp 80/443/8080/8443,
 -- udp 443/50000/50001 с клиентских интерфейсов в очередь 200).
 local ZAPRET_QUEUE_NFT = [[
 table inet pcrzapret {
@@ -180,7 +180,7 @@ local function ext_of(n)
 end
 
 local function sanitize_vpn_conf(text)
-  -- Убрать Pre/PostUp/PostDown/Table из WireGuard-конфига (как в Debian)
+  -- Убрать Pre/PostUp/PostDown/Table из WireGuard-конфига (выполняемые строки запрещены)
   local drop = { preup = true, postup = true, predown = true, postdown = true, table = true }
   local kept = {}
   for line in string.gmatch(tostring(text or ""), "[^\n]*") do
@@ -299,7 +299,7 @@ local function entry_names(list)
 end
 
 local function install_vpn_archive(data)
-  -- Установка VPN из .tar.gz провайдера (зеркало Debian install_vpn_archive):
+  -- Установка VPN из .tar.gz провайдера:
   -- WG-конфиг -> туннель pcrvpn; OVPN -> сервис openvpn; иначе лучший бинарник.
   if #data > ARCHIVE_MAX then return false, { error = "архив больше 32 МБ" } end
   local tar = data
@@ -601,7 +601,7 @@ local function eff_settings()
     end
   end)
   st.blocked_macs = blocked
-  -- Zapret и VPN-клиент: как в Debian-профиле (init-скрипты + UCI pcrvpn)
+  -- Zapret и VPN-клиент (init-скрипты + UCI pcrvpn)
   st.zapret_installed = file_exists(ZAPRET_BIN)
   st.zapret_args = read_file(ZAPRET_ARGS_FILE) or ""
   st.zapret_queue = file_exists(ZAPRET_NFT)

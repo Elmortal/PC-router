@@ -1,6 +1,6 @@
 # PC-router: Docker-сервисы (Home Assistant, хранилище, умный дом).
 #
-# Использование на обычном Linux (Debian/Ubuntu) или в QEMU/VM:
+# Использование на обычном Linux-хосте или в QEMU/VM (для тестов):
 #   STORAGE_PATH=/mnt/storage docker compose up -d
 #   STORAGE_PATH=/mnt/storage docker compose --profile smart-home up -d   # +MQTT/Zigbee2MQTT
 #
