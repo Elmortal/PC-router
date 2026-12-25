@@ -24,6 +24,10 @@ from pathlib import Path
 STORAGE = os.environ.get("STORAGE_MOUNT", "/mnt/storage").rstrip("/") or "/"
 WG_CONF = os.environ.get("PCR_WG_CONF_FILE", "/etc/wireguard/wg0.conf")
 VPN_CLIENT_CONF = os.environ.get("PCR_VPN_CLIENT_CONF", "/etc/wireguard/pcrvpn.conf")
+HOSTAPD_CONF = os.environ.get("PCR_HOSTAPD_CONF", "/etc/hostapd/pc-router.conf")
+DNSMASQ_CONF = os.environ.get("PCR_DNSMASQ_CONF", "/etc/dnsmasq.d/pc-router.conf")
+PCR_ADMIN_KEY = os.environ.get("PCR_ADMIN_KEY", "")
+API_ACTIONS = {"wifi_apply", "wifi_restart", "dhcp_rescan", "lan_rescan", "vpn_restart"}
 def _detect_sta():
     names = [p.name for p in sorted(Path("/sys/class/net").glob("wl*"))]
     for pref in ("wlo", "wlp"):
@@ -292,6 +296,73 @@ def tailscale_running():
         return False
 
 
+def _read_kv_file(path):
+    """Ключ=значение из hostapd/dnsmasq-конфигов (без разбора секций)."""
+    out = {}
+    try:
+        for line in Path(path).read_text(errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, _, v = line.partition("=")
+            out[k.strip()] = v.strip()
+    except Exception:
+        pass
+    return out
+
+
+def _iface_mtu(iface):
+    if not iface:
+        return None
+    import re as _re
+    m = _re.search(r"mtu\s+(\d+)", run_cmd(["ip", "-o", "link", "show", iface], timeout=3))
+    return int(m.group(1)) if m else None
+
+
+def network_info():
+    """Подробная сеть: IP LAN, интерфейс точки доступа, MAC, MTU."""
+    iface = AP_IFACE or ""
+    mac = ""
+    if iface:
+        try:
+            mac = Path(f"/sys/class/net/{iface}/address").read_text().strip()
+        except Exception:
+            mac = ""
+    return {"lan_ip": os.environ.get("LAN_IP", "").strip() or first_ipv4() or "", "lan_iface": iface, "lan_mac": mac, "mtu": _iface_mtu(iface)}
+
+
+def wifi_settings():
+    """Настройки WiFi-точки из hostapd-конфига (пароль не отдаём — только факт его наличия)."""
+    cfg = _read_kv_file(HOSTAPD_CONF)
+    country = cfg.get("country_code", "")
+    return {
+        "ap_ssid": cfg.get("ssid", ""),
+        "ap_password_set": bool(cfg.get("wpa_passphrase")),
+        "ap_channel": cfg.get("channel", ""),
+        "ap_hw_mode": cfg.get("hw_mode", ""),
+        "ap_country": country if country else None,
+        "exists": Path(HOSTAPD_CONF).is_file(),
+    }
+
+
+def dhcp_settings():
+    """DHCP/DNS точки из конфига dnsmasq: пул адресов, время аренды, апстрим-DNS."""
+    rng = None
+    upstream = ""
+    if Path(DNSMASQ_CONF).is_file():
+        for line in Path(DNSMASQ_CONF).read_text(errors="replace").splitlines():
+            line = line.strip()
+            if line.startswith("dhcp-range="):
+                parts = [x.strip() for x in line[len("dhcp-range="):].split(",")]
+                rng = {"start": parts[0] if parts else "",
+                       "end": parts[1] if len(parts) > 1 else "",
+                       "netmask": parts[2] if len(parts) > 2 else "",
+                       "lease": parts[3] if len(parts) > 3 else ""}
+            elif line.startswith("server="):
+                upstream = line.split("=", 1)[1].strip()
+    return {"range": rng, "upstream_dns": upstream, "exists": Path(DNSMASQ_CONF).is_file()}
+
+
 def build_status():
     # LAN_IP из окружения (пишет установщик) точнее hostname -I, где первым
     # может оказаться tailscale 100.x или docker-bridge адрес.
@@ -320,6 +391,9 @@ def build_status():
         "wan": wan,
         "wifi": wifi_info(),
         "clients": dhcp_clients(),
+        "network": network_info(),
+        "wifi_settings": wifi_settings(),
+        "dhcp_settings": dhcp_settings(),
         "services": {
             "docker_containers": containers,
             "vpn": vpn_info(),
@@ -348,6 +422,9 @@ def status_text(s):
         f"Трафик с загрузки системы: ↓{s['wan']['rx_bytes']} Б ↑{s['wan']['tx_bytes']} Б",
         f"WiFi AP: {s['wifi']['ap_ssid'] or '—'}  клиентов: {s['wifi']['clients']}",
         f"DHCP-устройств: {len(s['clients'])}",
+        f"LAN: {s['network']['lan_iface'] or '—'} IP={s['network']['lan_ip'] or '—'} MAC={s['network']['lan_mac'] or '—'} MTU={s['network']['mtu']}",
+        f"WiFi-точка: канал={s['wifi_settings']['ap_channel'] or '—'} режим={s['wifi_settings']['ap_hw_mode'] or '—'} страна={s['wifi_settings']['ap_country'] or '—'} пароль={'да' if s['wifi_settings']['ap_password_set'] else 'нет'}",
+        f"DHCP-пул: {s['dhcp_settings']['range'] or '—'} DNS={s['dhcp_settings']['upstream_dns'] or '—'}",
         f"Docker: {', '.join(s['services']['docker_containers']) or '—'}",
         f"VPN: enabled={s['services']['vpn']['enabled']} peers={s['services']['vpn']['peers']}",
         f"Хранилище {s['storage']}: mounted={s['storage_mounted']} {s['storage_usage']}",
@@ -356,6 +433,69 @@ def status_text(s):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def _run_service(self, action):
+        """Применить действие панели фиксированным списком команд (без shell из запроса)."""
+        import subprocess as _sp
+        jobs = {
+            "wifi_apply": [["systemctl", "restart", "hostapd.service"]],
+            "wifi_restart": [["systemctl", "restart", "hostapd.service"]],
+            "dhcp_rescan": [["systemctl", "restart", "dnsmasq.service"]],
+            "lan_rescan": [["systemctl", "restart", "pc-router-lan.service"],
+                           ["systemctl", "restart", "pc-router-firewall.service"]],
+            "vpn_restart": [["systemctl", "restart", "pc-router-vpnclient.service"]],
+        }
+        out = ""
+        ok = True
+        for cmd in jobs.get(action, []):
+            try:
+                r = _sp.run(cmd, capture_output=True, text=True, timeout=60)
+                out += (r.stdout or "") + (r.stderr or "")
+                if r.returncode != 0:
+                    ok = False
+            except Exception as e:
+                out += str(e)
+                ok = False
+        return ok, out[-800:]
+
+    def _check_admin(self):
+        """POST /api/* — только с ключом администратора (PCR_ADMIN_KEY, env юнита).
+
+        Ключ генерирует установщик в /etc/pc-router/pc-router.env (0600) и передаёт
+        панели через Environment юнита; фронт получает его из meta-тега, который
+        панель подмешивает в отдаваемый HTML. Без ключа панель остаётся read-only.
+        """
+        if not PCR_ADMIN_KEY:
+            return False
+        import hmac as _hmac
+        return _hmac.compare_digest(self.headers.get("X-PCR-Admin", ""), PCR_ADMIN_KEY)
+
+    def _api_action(self, body):
+        if not self._check_admin():
+            self._send('{"ok":false,"error":"нужен ключ администратора панели (см. /etc/pc-router/pc-router.env)"}\n',
+                       "application/json; charset=utf-8", 401)
+            return
+        action = body.get("action", "")
+        if action not in API_ACTIONS:
+            self._send('{"ok":false,"error":"неизвестное действие"}\n',
+                       "application/json; charset=utf-8", 400)
+            return
+        ok, out = self._run_service(action)
+        self._send(json.dumps({"ok": ok, "action": action, "output": out[-300:]}, ensure_ascii=False) + "\n",
+                   "application/json; charset=utf-8")
+
+    def do_POST(self):
+        path = self.path.partition("?")[0]
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length > 0 else b""
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception:
+            body = {}
+        if path in ("/api/wifi", "/api/network"):
+            self._api_action(body)
+            return
+        self._send("Not Found\n", "text/plain; charset=utf-8", 404)
+
     def log_message(self, fmt, *args):  # тише в журнал
         sys.stderr.write("[panel] %s - %s\n" % (self.address_string(), fmt % args))
 
@@ -382,7 +522,11 @@ class Handler(BaseHTTPRequestHandler):
             if p is None:
                 self._send("Панель не найдена (pc-router.html). Установите Debian-профиль: scripts/debian-desktop/install-router-desktop.sh\n", "text/plain; charset=utf-8", 404)
                 return
-            self._send(p.read_bytes(), "text/html; charset=utf-8")
+            data = p.read_bytes()
+            if PCR_ADMIN_KEY:
+                meta = ('<meta name="pcr-admin" content="' + PCR_ADMIN_KEY + '">').encode()
+                data = data.replace(b"</head>", meta + b"</head>", 1)
+            self._send(data, "text/html; charset=utf-8")
             return
         self._send("Not Found\n", "text/plain; charset=utf-8", 404)
 
