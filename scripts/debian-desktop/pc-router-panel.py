@@ -23,6 +23,7 @@ from pathlib import Path
 
 STORAGE = os.environ.get("STORAGE_MOUNT", "/mnt/storage").rstrip("/") or "/"
 WG_CONF = os.environ.get("PCR_WG_CONF_FILE", "/etc/wireguard/wg0.conf")
+VPN_CLIENT_CONF = os.environ.get("PCR_VPN_CLIENT_CONF", "/etc/wireguard/pcrvpn.conf")
 def _detect_sta():
     names = [p.name for p in sorted(Path("/sys/class/net").glob("wl*"))]
     for pref in ("wlo", "wlp"):
@@ -263,6 +264,18 @@ def storage_entries(limit=24):
     return out
 
 
+def vpn_client_info():
+    """VPN-клиент «для всей сети» (Debian-профиль): конфиг pcrvpn + поднят ли туннель."""
+    enabled = Path(VPN_CLIENT_CONF).is_file()
+    up = False
+    if enabled:
+        try:
+            up = Path("/sys/class/net/pcrvpn/operstate").read_text().strip() == "up"
+        except Exception:
+            up = False
+    return {"enabled": bool(enabled), "up": bool(up), "iface": "pcrvpn"}
+
+
 def tailscale_running():
     """True только при реально поднятом туннеле (BackendState=Running).
 
@@ -321,6 +334,7 @@ def build_status():
             "cloudflare_tunnel": Path(os.environ.get("PCR_CF_TOKEN_FILE", "/etc/cloudflared/token")).is_file()
             or Path(os.environ.get("PCR_CF_CONFIG_FILE", "/etc/cloudflared/config.yml")).is_file(),
             "tailscale": tailscale_running(),
+            "vpn_client": vpn_client_info(),
         },
         "build": {"openwrt": "debian", "git_commit": "", "date": "", "tag": "debian-desktop"},
     }

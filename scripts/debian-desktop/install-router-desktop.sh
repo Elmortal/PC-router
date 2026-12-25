@@ -19,6 +19,9 @@
 #   * релей по выбору: frp на вашем VPS (FRP_SERVER_ADDR), Cloudflare Tunnel
 #     (токен или локальный). Tailscale включён по умолчанию (бесплатно, без
 #     карты): ENABLE_TAILSCALE=0 — выключить, TAILSCALE_AUTHKEY — автовход;
+#   * VPN-клиент для всей сети: VPN_CLIENT_CONF_FILE=/path/provider.conf —
+#     весь трафик LAN/AP/WireGuard-клиентов идёт в WireGuard-туннель pcrvpn
+#     (NAT + kill-switch по умолчанию; VPN_CLIENT_KILLSWITCH=0 — без него);
 #   * Zapret (nfqws) опционально: ENABLE_ZAPRET=1 — очередь в nftables только
 #     для форвард-трафика клиентов (LAN/AP/WireGuard), стратегия — ZAPRET_ARGS.
 #
@@ -75,6 +78,10 @@ TAILSCALE_HOSTNAME="${TAILSCALE_HOSTNAME:-pc-router}"
 ENABLE_ZAPRET="${ENABLE_ZAPRET:-0}"
 ZAPRET_VERSION="${ZAPRET_VERSION:-master}"
 ZAPRET_ARGS="${ZAPRET_ARGS:-}"
+# VPN-клиент «для всей сети»: путь к WireGuard-конфигу провайдера (full-tunnel).
+# Пусто = выключено. Конфиг обязан содержать [Interface]/[Peer]/Endpoint/AllowedIPs.
+VPN_CLIENT_CONF_FILE="${VPN_CLIENT_CONF_FILE:-}"
+VPN_CLIENT_KILLSWITCH="${VPN_CLIENT_KILLSWITCH:-1}"
 PANEL_DIR="/opt/pc-router"
 LAN_PREFIX="$(printf '%s' "$LAN_IP" | cut -d. -f1-3)"
 while [ "$STORAGE_PATH" != "/" ]; do
@@ -120,6 +127,18 @@ esac
 [ "$LAN_NETMASK" = "255.255.255.0" ] || die "LAN_NETMASK='$LAN_NETMASK': десктопный профиль рассчитан на /24 (255.255.255.0)"
 case "$ENABLE_TAILSCALE" in 0|1) ;; *) die "ENABLE_TAILSCALE='$ENABLE_TAILSCALE' должен быть 0 или 1" ;; esac
 case "$ENABLE_ZAPRET" in 0|1) ;; *) die "ENABLE_ZAPRET='$ENABLE_ZAPRET' должен быть 0 или 1" ;; esac
+case "$VPN_CLIENT_KILLSWITCH" in 0|1) ;; *) die "VPN_CLIENT_KILLSWITCH='$VPN_CLIENT_KILLSWITCH' должен быть 0 или 1" ;; esac
+VPN_CLIENT_ENABLED=0
+VPN_CLIENT_DNS=""
+if [ -n "$VPN_CLIENT_CONF_FILE" ]; then
+    [ -f "$VPN_CLIENT_CONF_FILE" ] || die "VPN_CLIENT_CONF_FILE='$VPN_CLIENT_CONF_FILE' не найден — укажите путь к WireGuard-конфигу провайдера (или оставьте пустым, чтобы выключить VPN-клиент)"
+    for _need in '^\[Interface\]' '^PrivateKey' '^\[Peer\]' '^PublicKey' '^Endpoint' '^AllowedIPs' '^Address'; do
+        grep -qE "$_need" "$VPN_CLIENT_CONF_FILE" || die "VPN_CLIENT_CONF_FILE: не хватает строки '$_need' — это не WireGuard-клиентский конфиг?"
+    done
+    VPN_CLIENT_ENABLED=1
+    VPN_CLIENT_DNS="$(grep -E '^DNS' "$VPN_CLIENT_CONF_FILE" | head -n1 | cut -d= -f2- | tr -d ' ' | cut -d, -f1)"
+    case "$VPN_CLIENT_DNS" in *[!0-9.]*|'') VPN_CLIENT_DNS="" ;; esac
+fi
 WIFI_COUNTRY="$(printf '%s' "$WIFI_COUNTRY" | tr '[:lower:]' '[:upper:]')"
 case "$WIFI_COUNTRY" in
     [A-Z][A-Z]) ;;
@@ -338,18 +357,34 @@ EOF
 fi
 
 # ── 4. Файрвол/NAT (nftables) ─────────────────────────────────────────────────
+# VPN-клиент для всей сети: NAT в туннель + форвард только в туннель
+# (kill-switch: прямой выход клиентов в аплинк запрещён, чтобы трафик не тёк мимо VPN).
+VPN_NAT_NFT=""
+VPN_FWD_NFT="        iifname { \"$LAN_IF\", \"$AP_IFACE\", \"wg0\", \"tailscale0\" } accept"
+if [ "$VPN_CLIENT_ENABLED" = "1" ]; then
+    VPN_NAT_NFT="        oifname \"pcrvpn\" masquerade"
+    VPN_FWD_NFT="        iifname { \"$LAN_IF\", \"$AP_IFACE\", \"wg0\", \"tailscale0\" } oifname \"pcrvpn\" accept"
+    if [ "$VPN_CLIENT_KILLSWITCH" = "1" ]; then
+        VPN_FWD_NFT="$VPN_FWD_NFT
+        iifname { \"$LAN_IF\", \"$AP_IFACE\", \"wg0\", \"tailscale0\" } oifname \"$UPLINK_IF\" drop"
+    else
+        VPN_FWD_NFT="$VPN_FWD_NFT
+        iifname { \"$LAN_IF\", \"$AP_IFACE\", \"wg0\", \"tailscale0\" } accept"
+    fi
+fi
 log "[4/9] nftables: NAT на $UPLINK_IF, форвард из LAN/AP/VPN"
 write_file /etc/nftables.d/pc-router.nft <<EOF
 table ip pcrouter {
     chain postrouting {
         type nat hook postrouting priority 100; policy accept;
         oifname "$UPLINK_IF" masquerade
+$VPN_NAT_NFT
     }
     chain forward {
         type filter hook forward priority 0; policy drop;
         ct state established,related accept
 $ZAPRET_NFT
-        iifname { "$LAN_IF", "$AP_IFACE", "wg0", "tailscale0" } accept
+$VPN_FWD_NFT
     }
     chain input {
         type filter hook input priority 0; policy drop;
@@ -380,13 +415,14 @@ EOF
 
 # ── 5. DHCP/DNS (dnsmasq) + WiFi-точка (hostapd), аплинк WiFi (NM) ───────────
 log "[5/9] dnsmasq + hostapd (AP $AP_SSID), аплинк $STA_IFACE"
+DNS_UPSTREAM="${VPN_CLIENT_DNS:-$UPSTREAM_GW}"
 write_file /etc/dnsmasq.d/pc-router.conf <<EOF
 $([ "$LAN_IF" != "$UPLINK_IF" ] && printf 'interface=%s\n' "$LAN_IF")interface=$AP_IFACE
 bind-interfaces
 domain=lan
 local=/lan/
 dhcp-range=$LAN_PREFIX.100,$LAN_PREFIX.249,255.255.255.0,12h
-server=$UPSTREAM_GW
+server=$DNS_UPSTREAM
 EOF
 if [ "$WIFI_BAND" = "5" ]; then HW_MODE="a"; CHANNEL="36"; else HW_MODE="g"; CHANNEL="6"; fi
 if [ -n "$AP_PASSWORD" ]; then
@@ -463,6 +499,39 @@ ENABLE_DDNS='0'
 EOF
 run /usr/local/sbin/pc-router-vpn init
 run systemctl enable wg-quick@wg0
+
+# VPN-клиент для всей сети («VPN раздаётся всем»): туннель pcrvpn, весь
+# клиентский трафик LAN/AP/WireGuard-сервера уходит в него (NAT и маршруты —
+# шаги 4 и wg-quick выше), DNS клиентов — из конфига туннеля (шаг 5).
+if [ "$VPN_CLIENT_ENABLED" = "1" ]; then
+    log "[7/9] VPN-клиент для всей сети: туннель pcrvpn из $VPN_CLIENT_CONF_FILE"
+    grep -qE '^AllowedIPs.*0\.0\.0\.0/0' "$VPN_CLIENT_CONF_FILE" || log "ВНИМАНИЕ: AllowedIPs в конфиге без 0.0.0.0/0 — через туннель пойдёт только часть трафика. Для «VPN всем» скачайте у провайдера full-tunnel WireGuard-конфиг."
+    # Копируем без Pre/PostUp и Table: wg-quick не должен выполнять чужие скрипты
+    # от root, а маршруты туннеля обязаны ставиться (иначе Table=off их отключит).
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "+ grep -vE '^(PreUp|PostUp|PreDown|PostDown|Table)' $VPN_CLIENT_CONF_FILE > /etc/wireguard/pcrvpn.conf (chmod 600)"
+    else
+        grep -vE '^(PreUp|PostUp|PreDown|PostDown|Table)' "$VPN_CLIENT_CONF_FILE" > /etc/wireguard/pcrvpn.conf && chmod 600 /etc/wireguard/pcrvpn.conf
+    fi
+    write_file /etc/systemd/system/pc-router-vpnclient.service <<EOF
+[Unit]
+Description=PC-router VPN client gateway (all LAN traffic via WireGuard tunnel pcrvpn)
+After=network-online.target pc-router-firewall.service
+Wants=network-online.target
+Requires=pc-router-firewall.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/wg-quick up pcrvpn
+ExecStop=/usr/bin/wg-quick down pcrvpn
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    run systemctl enable pc-router-vpnclient.service
+    run systemctl restart pc-router-vpnclient.service || log "ВНИМАНИЕ: VPN-туннель не поднялся — см. journalctl -u pc-router-vpnclient -n 30; проверка: wg-quick strip pcrvpn"
+fi
 
 # ── 8. Релей (KeenDNS-аналог): свой VPS (frp) ИЛИ Cloudflare Tunnel (без VPS) ──
 if [ -n "$FRP_SERVER_ADDR" ]; then
@@ -668,6 +737,9 @@ echo "  Панель:      http://$LAN_IP/pc-router.html (и на самом м�
 echo "  LuCI нет:    настройки сети — KDE NetworkManager + файлы в /etc (см. docs/DESKTOP.md)"
 echo "  HA:          http://$LAN_IP:8123   Файлы: http://$LAN_IP:8082"
 echo "  VPN:         pc-router-vpn add-client phone (конфиг для телефона)"
+if [ "$VPN_CLIENT_ENABLED" = "1" ]; then
+    echo "  VPN всем:    туннель pcrvpn для всех устройств LAN/WiFi (wg show pcrvpn; kill-switch=$VPN_CLIENT_KILLSWITCH)"
+fi
 if [ "$ENABLE_ZAPRET" = "1" ]; then
     echo "  Zapret:      systemctl status pc-router-zapret; стратегия — /etc/zapret/nfqws.args (своя — ZAPRET_ARGS при установке)"
 fi

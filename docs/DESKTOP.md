@@ -78,6 +78,17 @@ sudo AP_SSID=PC-Router AP_PASSWORD='ваш-пароль-wifi' \
   печатает конфиг для телефона), плюс Tailscale по умолчанию — доступ к HA/панели/LAN
   извне без белого IP. Сторонние VPN-клиенты (wireguard/openvpn и т.п.) ставятся обычным
   `apt` — это обычный Debian, ограничений нет.
+- **VPN-клиент для всей сети** («VPN раздаётся всем»): при установке укажите
+  `VPN_CLIENT_CONF_FILE=/path/to/provider.conf` — WireGuard-конфиг вашего VPN-провайдера
+  из его кабинета (нужен full-tunnel: `AllowedIPs = 0.0.0.0/0`). Установщик положит его в
+  `/etc/wireguard/pcrvpn.conf` (без PostUp/PostDown/Table — чужие скрипты от root не
+  выполняем), поднимет туннель `pcrvpn` сервисом `pc-router-vpnclient`, добавит NAT в
+  туннель и **kill-switch по умолчанию** (`VPN_CLIENT_KILLSWITCH=0` — разрешить прямой
+  выход, если туннель упал): весь трафик LAN/WiFi/WireGuard-клиентов пойдёт через VPN,
+  их DNS — из конфига туннеля. На самих устройствах ничего настраивать не надо.
+  Проверка: `wg show pcrvpn`, плитка «VPN для всей сети» на панели,
+  `systemctl status pc-router-vpnclient`. Сменить провайдера/ключ — заменить файл и
+  пере-запустить установщик (или `sudo systemctl restart pc-router-vpnclient`).
 - **Zapret (nfqws)**: при установке с `ENABLE_ZAPRET=1` установщик скачает бинарник с GitHub
   (bol-van/zapret, реф. `ZAPRET_VERSION=master`), положит его в `/opt/zapret/nfqws`, добавит
   в nftables очередь 200 **только для форвард-трафика клиентов** (LAN/AP/WireGuard →
