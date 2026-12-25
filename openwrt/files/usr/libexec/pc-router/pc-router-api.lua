@@ -30,8 +30,8 @@ local ZAPRET_QUEUE_NFT = [[
 table inet pcrzapret {
     chain forward {
         type filter hook forward priority -200; policy accept;
-        iifname { "br-lan", "wg0", "tailscale0" } tcp dport { 80, 443, 8080, 8443 } queue to 200
-        iifname { "br-lan", "wg0", "tailscale0" } udp dport { 443, 50000, 50001 } queue to 200
+        iifname { "br-lan", "tailscale0" } tcp dport { 80, 443, 8080, 8443 } queue to 200
+        iifname { "br-lan", "tailscale0" } udp dport { 443, 50000, 50001 } queue to 200
     }
 }
 ]]
@@ -40,9 +40,9 @@ local KILLSWITCH_NFT_TEXT = [[
 table inet pcrvpn {
     chain forward {
         type filter hook forward priority -100; policy drop;
-        iifname { "br-lan", "wg0", "tailscale0" } oifname "pcrvpn" accept
-        iifname { "br-lan", "wg0", "tailscale0" } oifname "br-lan" accept
-        iifname { "br-lan", "wg0", "tailscale0" } ct state established,related accept
+        iifname { "br-lan", "tailscale0" } oifname "pcrvpn" accept
+        iifname { "br-lan", "tailscale0" } oifname "br-lan" accept
+        iifname { "br-lan", "tailscale0" } ct state established,related accept
     }
 }
 ]]
@@ -1053,7 +1053,7 @@ end
 -- ── файлы конфигурации (UCI) ────────────────────────────────────────────────
 local CFG_FILES = {
   { id = "network", label = "Сеть и интерфейсы", kind = "network",
-    hint = "Интерфейсы LAN/WAN, маршруты, WireGuard. Перезагрузка сети может временно оборвать связь с панелью.",
+    hint = "Интерфейсы LAN/WAN, маршруты и VPN-клиент pcrvpn. Перезагрузка сети может временно оборвать связь с панелью.",
     apply_cmd = "/etc/init.d/network reload", secret_opts = { private_key = true, password = true } },
   { id = "wireless", label = "Wi-Fi (радио и сети)", kind = "wireless",
     hint = "Точки доступа и аплинк. Пароли Wi-Fi показаны маской.",
@@ -1254,7 +1254,7 @@ local function handle_action(body)
     wifi_restart = "wifi reload 2>/dev/null || /etc/init.d/network reload",
     dhcp_rescan = "/etc/init.d/dnsmasq restart",
     lan_rescan = "/etc/init.d/network reload",
-    vpn_restart = "command -v wg-quick >/dev/null && (wg-quick down wg0 2>/dev/null; wg-quick up wg0) || /etc/init.d/network reload",
+    vpn_restart = "/etc/init.d/network reload",  -- перезапуск netifd: подхватит UCI-интерфейс VPN-клиента pcrvpn
   }
   local cmd = cmds[action]
   if not cmd then return 400, { ok = false, error = "неизвестное действие: " .. tostring(action) } end

@@ -276,28 +276,17 @@ class TestOutputs(unittest.TestCase):
 
 
 class TestKeeneticFeatures(unittest.TestCase):
-    """WireGuard VPN, DDNS, гостевая WiFi, Transmission, UPnP (docs/REMOTE_ACCESS.md)."""
+    """DDNS, гостевая WiFi, Transmission, UPnP (docs/REMOTE_ACCESS.md)."""
 
-    def test_vpn_default_on_generates_wg0_without_key(self):
-        cfg = base_cfg()
-        self.assertEqual(gen.validate(cfg), [])
-        net = gen.gen_network(cfg)
-        self.assertIn("config interface 'wg0'", net)
-        self.assertIn("option proto 'wireguard'", net)
-        self.assertIn("option listen_port '51820'", net)
-        self.assertIn("10.66.0.1/24", net)
-        # Приватный ключ в образ НЕ вшивается — его создаёт устройство при первом запуске
-        self.assertNotIn("private_key", net)
-        self.assertIn("list network 'wg0'", gen.gen_firewall(cfg))
-
-    def test_vpn_off_no_wg0(self):
-        cfg = base_cfg(ENABLE_VPN="0")
-        self.assertNotIn("wg0", gen.gen_network(cfg))
-        self.assertNotIn("wg0", gen.gen_firewall(cfg))
-
-    def test_vpn_bad_port_and_overlapping_subnet_rejected(self):
-        self.assertTrue(any("VPN_PORT" in e for e in gen.validate(base_cfg(VPN_PORT="99999"))))
-        self.assertTrue(any("VPN_SUBNET" in e for e in gen.validate(base_cfg(VPN_SUBNET="192.168.5.0/24"))))
+    def test_no_wireguard_server_generated(self):
+        # WireGuard-сервер для внешнего доступа убран: удалённый доступ — Tailscale.
+        # Старые ключи ENABLE_VPN/VPN_PORT/VPN_SUBNET в конфиге просто игнорируются.
+        for cfg in (base_cfg(),
+                    base_cfg(ENABLE_VPN="1", VPN_PORT="51820", VPN_SUBNET="10.66.0.0/24")):
+            self.assertEqual(gen.validate(cfg), [])
+            self.assertNotIn("wg0", gen.gen_network(cfg))
+            self.assertNotIn("wg0", gen.gen_firewall(cfg))
+            self.assertNotIn("vpn", gen.summary_dict(cfg)["remote_access"])
 
     def test_guest_wifi_full_stack_routed(self):
         cfg = base_cfg(ENABLE_GUEST_WIFI="1", GUEST_PASSWORD="guestpass123")
@@ -336,7 +325,7 @@ class TestKeeneticFeatures(unittest.TestCase):
         self.assertNotIn("duck-token-123", summary)
         ra = gen.summary_dict(cfg)["remote_access"]
         self.assertEqual(ra["ddns"]["domain"], "mynetwork")
-        self.assertTrue(ra["vpn"]["enabled"])  # VPN по умолчанию включён
+        self.assertTrue(ra["tailscale"]["enabled"])  # Tailscale по умолчанию включён
 
     def test_ddns_custom_requires_url(self):
         errs = gen.validate(base_cfg(ENABLE_DDNS="1", DDNS_PROVIDER="custom", DDNS_DOMAIN="example.com"))
@@ -359,9 +348,9 @@ class TestKeeneticFeatures(unittest.TestCase):
 
     def test_summary_services_include_keenetic_set(self):
         svc = gen.summary_dict(base_cfg())["services"]
-        for k in ("vpn_wireguard", "ddns", "guest_wifi", "torrent", "traffic_stats", "upnp"):
+        for k in ("ddns", "guest_wifi", "torrent", "traffic_stats", "upnp"):
             self.assertIn(k, svc)
-        self.assertTrue(svc["vpn_wireguard"])   # по умолчанию вкл
+        self.assertNotIn("vpn_wireguard", svc)   # WireGuard-сервер удалён
         self.assertTrue(svc["traffic_stats"])   # по умолчанию вкл
         self.assertFalse(svc["ddns"])
         self.assertFalse(svc["guest_wifi"])

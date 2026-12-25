@@ -189,7 +189,9 @@ OPTIONAL_PACKAGES=(
 [ "${ENABLE_DLNA:-0}" = "1" ] && OPTIONAL_PACKAGES+=(minidlna luci-app-minidlna)
 # Keenetic-подобные сервисы (пакеты — OPTIONAL: отсутствующие в фиде сборки версии
 # будут пропущены с предупреждением в retry-цикле, а не уронят сборку).
-[ "${ENABLE_VPN:-0}" = "1" ] && OPTIONAL_PACKAGES+=(wireguard-tools kmod-wireguard luci-proto-wireguard qrencode)
+# WireGuard нужен VPN-клиенту провайдера (интерфейс pcrvpn в панели) — пакеты
+# в образе всегда; WireGuard-сервер для внешнего доступа убран (доступ извне — Tailscale).
+OPTIONAL_PACKAGES+=(wireguard-tools kmod-wireguard luci-proto-wireguard)
 # Пакеты DDNS — всегда в образе (маленькие): сервис включается конфигом сборки
 # (ENABLE_DDNS=1) или вручную в LuCI на уже установленном роутере.
 OPTIONAL_PACKAGES+=(ddns-scripts ddns-scripts-duckdns luci-app-ddns)

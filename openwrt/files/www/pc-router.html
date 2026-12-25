@@ -406,10 +406,10 @@
     <section id="sec-access">
       <div class="card">
         <h2>Удалённый доступ</h2>
-        <p class="cap">WireGuard VPN и адрес снаружи</p>
-        <div id="vpn-block" class="small" style="font-size:13px;color:var(--txt)">…</div>
+        <p class="cap">Tailscale и адрес снаружи</p>
+        <div id="ts-block" class="small" style="font-size:13px;color:var(--txt)">…</div>
         <div id="ddns-block" class="small" style="margin-top:8px">…</div>
-        <div class="small" style="margin-top:10px">Доступ из интернета — только через WireGuard: <code>pc-router-vpn add-client PHONE</code> (SSH). Не пробрасывайте панель и Home Assistant напрямую в интернет.</div>
+        <div class="small" style="margin-top:10px">Доступ из интернета — через Tailscale: приложение на телефоне/ПК, вход в тот же аккаунт, дальше — по MagicDNS-имени роутера. Пробрасывать порты на главном роутере не нужно. Не пробрасывайте панель и Home Assistant напрямую в интернет.</div>
       </div>
     </section>
 
@@ -934,7 +934,7 @@
     fillNetwork(s);
     loadSettings();
     var wan = s.wan || {}, wifi = s.wifi || {}, svc = s.services || {};
-    var vpn = svc.vpn || {}, ddns = svc.ddns || {}, guest = svc.guest || {};
+    var ddns = svc.ddns || {}, guest = svc.guest || {};
     var containers = svc.docker_containers || [];
     function has(c){ return containers.indexOf(c) >= 0; }
 
@@ -1020,20 +1020,19 @@
     if(svc.dlna) tile(list, 'DLNA / медиа', 'ok', 'видео и фото с хранилища на ТВ', null);
     $('tile-torrent').style.display = svc.torrent ? '' : 'none';
 
-    if(vpn.enabled){
-      $('vpn-block').innerHTML = '';
-      var vt = document.createElement('span');
-      vt.innerHTML = '<span class="dot '+(vpn.initialized?'ok':'bad')+'"></span>';
-      var sp = document.createElement('span');
-      sp.textContent = 'WireGuard ' + (vpn.initialized ? 'работает' : 'ключ не создан (pc-router-vpn init)') +
-        ' · порт ' + (vpn.port||'51820') + '/udp · пиров: ' + (vpn.peers!=null ? vpn.peers : 0);
-      $('vpn-block').appendChild(vt); $('vpn-block').appendChild(sp);
+    if(svc.tailscale){
+      $('ts-block').innerHTML = '';
+      var dts = document.createElement('span');
+      dts.innerHTML = '<span class="dot ok"></span>';
+      var spts = document.createElement('span');
+      spts.textContent = 'Tailscale работает: доступ с приложения по MagicDNS-имени роутера (HA, панель и — после одобрения маршрутов в админке Tailscale — вся домашняя LAN).';
+      $('ts-block').appendChild(dts); $('ts-block').appendChild(spts);
     } else {
-      $('vpn-block').textContent = 'WireGuard выключен в конфигурации сборки.';
+      $('ts-block').textContent = 'Tailscale не запущен: проверьте вход устройства (logread | grep tailscale) — или включите его в форме настроек ниже.';
     }
     $('ddns-block').textContent = ddns.enabled
       ? ('DDNS включён: ' + (ddns.domain||'—'))
-      : 'DDNS выключен: для подключения извне понадобится DDNS-домен или публичный IP.';
+      : 'DDNS выключен.';
 
     $('st-storage').textContent = s.storage_mounted ? 'Смонтировано' : 'Внутренний fallback';
     var m = /used=(\d+)%/.exec(s.storage_usage || '');
