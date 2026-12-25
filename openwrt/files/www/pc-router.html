@@ -148,6 +148,9 @@
     .grid{grid-template-columns:1fr}
     .tile .nm{min-width:0}
   }
+.actbtn{cursor:pointer;background:rgba(59,130,246,.15);color:var(--txt);border:1px solid rgba(59,130,246,.45);border-radius:9px;padding:7px 14px;font-size:13px;font-weight:600}
+.actbtn:hover{background:rgba(59,130,246,.3)}
+.actbtn:disabled{opacity:.45;cursor:not-allowed}
 </style>
 </head>
 <body>
@@ -165,6 +168,7 @@
       <a class="nav-a active" data-sec="sec-overview" href="#sec-overview"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>Обзор</a>
       <a class="nav-a" data-sec="sec-internet" href="#sec-internet"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Интернет</a>
       <a class="nav-a" data-sec="sec-wifi" href="#sec-wifi"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 9c6-5 14-5 20 0M5.5 12.5c4-3.2 9-3.2 13 0M9 16c1.8-1.4 4.2-1.4 6 0"/><circle cx="12" cy="19.5" r="1.3" fill="currentColor"/></svg>WiFi</a>
+      <a class="nav-a" id="nav-network" data-sec="sec-network" href="#sec-network" style="display:none"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></svg>Сеть</a>
       <a class="nav-a" data-sec="sec-devices" href="#sec-devices"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>Устройства</a>
       <a class="nav-a" data-sec="sec-services" href="#sec-services"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>Сервисы</a>
       <a class="nav-a" data-sec="sec-storage" href="#sec-storage"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16v5H4zM4 9v11h16V9"/><circle cx="17" cy="14.5" r="1.2" fill="currentColor"/><circle cx="7" cy="14.5" r="1.2" fill="currentColor"/></svg>Хранилище</a>
@@ -247,6 +251,37 @@
         <p class="cap">Точка доступа этого роутера</p>
         <div class="tile" id="tile-wifi-settings"><span class="nm">WiFi настройки</span><span class="hint">LuCI</span><a class="go" href="/cgi-bin/luci/admin/network/wireless">открыть →</a></div>
         <div class="small" id="wifi-file-hint" style="display:none">Файл точки доступа: <code>/etc/hostapd/pc-router.conf</code> · после правок: <code>sudo systemctl restart hostapd</code>. Канал и режим (2,4/5 ГГц) синхронизируются с WiFi-подключением к главному роутеру при каждой загрузке.</div>
+      </div>
+    </section>
+
+    <section id="sec-network" style="display:none">
+      <div class="card">
+        <h2>Сеть — подробные настройки</h2>
+        <p class="cap">LAN, точка доступа, DHCP/DNS — текущие значения и кнопки применения (Debian-профиль)</p>
+        <div id="net-admin-hint" class="small" style="display:none">Кнопки действий недоступны: нет ключа администратора панели (переустановите профиль установщиком — ключ пишется в <code>/etc/pc-router/pc-router.env</code>).</div>
+        <h3 style="margin:12px 0 4px">LAN-интерфейс</h3>
+        <div class="rowline"><span class="lab">IP-адрес роутера</span><span class="val" id="net-lan-ip">—</span></div>
+        <div class="rowline"><span class="lab">Интерфейс точки доступа</span><span class="val" id="net-lan-iface">—</span></div>
+        <div class="rowline"><span class="lab">MAC-адрес</span><span class="val" id="net-lan-mac">—</span></div>
+        <div class="rowline"><span class="lab">MTU</span><span class="val" id="net-mtu">—</span></div>
+        <div style="margin-top:8px"><button class="actbtn" data-act="lan_rescan" onclick="apiAction('lan_rescan')">Применить LAN и файрвол</button></div>
+        <h3 style="margin:16px 0 4px">WiFi-точка доступа</h3>
+        <div class="rowline"><span class="lab">SSID</span><span class="val" id="ws-ap-ssid">—</span></div>
+        <div class="rowline"><span class="lab">Пароль задан</span><span class="val" id="ws-ap-pass">—</span></div>
+        <div class="rowline"><span class="lab">Канал</span><span class="val" id="ws-ap-channel">—</span></div>
+        <div class="rowline"><span class="lab">Режим (hw_mode)</span><span class="val" id="ws-ap-mode">—</span></div>
+        <div class="rowline"><span class="lab">Страна (country_code)</span><span class="val" id="ws-ap-country">—</span></div>
+        <div style="margin-top:8px"><button class="actbtn" data-act="wifi_apply" onclick="apiAction('wifi_apply')">Применить WiFi</button> <button class="actbtn" data-act="wifi_restart" onclick="apiAction('wifi_restart')">Перезапустить точку</button></div>
+        <h3 style="margin:16px 0 4px">DHCP и DNS для клиентов</h3>
+        <div class="rowline"><span class="lab">Пул адресов</span><span class="val" id="ds-range">—</span></div>
+        <div class="rowline"><span class="lab">Время аренды</span><span class="val" id="ds-lease">—</span></div>
+        <div class="rowline"><span class="lab">DNS-апстрим</span><span class="val" id="ds-dns">—</span></div>
+        <div style="margin-top:8px"><button class="actbtn" data-act="dhcp_rescan" onclick="apiAction('dhcp_rescan')">Перезапустить DHCP/DNS</button></div>
+        <div id="net-vpn-row" style="display:none;margin-top:16px">
+          <h3 style="margin:0 0 4px">VPN для всей сети</h3>
+          <div style="margin-top:8px"><button class="actbtn" data-act="vpn_restart" onclick="apiAction('vpn_restart')">Перезапустить VPN-туннель</button></div>
+        </div>
+        <div class="small" style="margin-top:10px">Правки файлов <code>/etc/hostapd/pc-router.conf</code> и <code>/etc/dnsmasq.d/pc-router.conf</code> применяются кнопками выше. Значения здесь — то, что реально лежит в конфигах.</div>
       </div>
     </section>
 
@@ -394,6 +429,30 @@
     });
   }
 
+  function apiAction(name){
+    var meta = document.querySelector('meta[name="pcr-admin"]');
+    var key = meta ? meta.getAttribute('content') : '';
+    if(!key){ alert('Нет ключа администратора панели. Переустановите профиль: ключ пишется в /etc/pc-router/pc-router.env'); return; }
+    fetch('/api/network', {method:'POST', headers:{'Content-Type':'application/json','X-PCR-Admin':key}, body: JSON.stringify({action:name})})
+      .then(function(r){ return r.json(); })
+      .then(function(j){ refresh(); if(!j.ok) alert('Действие не выполнено: ' + (j.output || j.error || 'неизвестно')); })
+      .catch(function(e){ alert('Ошибка запроса: ' + e); });
+  }
+  function fillNetwork(s){
+    var net = s.network || {}, ws = s.wifi_settings || {}, ds = s.dhcp_settings || {};
+    function set(id, v){ var el = $(id); if(el) el.textContent = (v === undefined || v === null || v === '') ? '—' : v; }
+    set('net-lan-ip', net.lan_ip); set('net-lan-iface', net.lan_iface); set('net-lan-mac', net.lan_mac); set('net-mtu', net.mtu);
+    set('ws-ap-ssid', ws.ap_ssid); set('ws-ap-pass', ws.exists ? (ws.ap_password_set ? 'да' : 'нет') : '—');
+    set('ws-ap-channel', ws.ap_channel); set('ws-ap-mode', ws.ap_hw_mode); set('ws-ap-country', ws.ap_country);
+    set('ds-range', ds.range ? (ds.range.start + ' – ' + ds.range.end + ' (' + (ds.range.netmask||'') + ')') : '—');
+    set('ds-lease', ds.range ? ds.range.lease : '—'); set('ds-dns', ds.upstream_dns);
+    var meta = document.querySelector('meta[name="pcr-admin"]');
+    var hasKey = !!((meta && meta.getAttribute('content')) || '');
+    document.querySelectorAll('#sec-network .actbtn').forEach(function(b){ b.disabled = !hasKey; });
+    var hint = $('net-admin-hint'); if(hint) hint.style.display = hasKey ? 'none' : '';
+    var vpnRow = $('net-vpn-row');
+    if(vpnRow) vpnRow.style.display = (s.services && s.services.vpn_client && s.services.vpn_client.enabled) ? '' : 'none';
+  }
   function tile(list, name, state, hint, url, urlText){
     var row = document.createElement('div'); row.className = 'tile';
     var nm = document.createElement('span'); nm.className = 'nm';
@@ -435,6 +494,7 @@
   }
 
   function render(s){
+    fillNetwork(s);
     var wan = s.wan || {}, wifi = s.wifi || {}, svc = s.services || {};
     var vpn = svc.vpn || {}, ddns = svc.ddns || {}, guest = svc.guest || {};
     var containers = svc.docker_containers || [];
@@ -502,6 +562,8 @@
       tile(list, 'Статистика трафика', 'ok', ttxt, (s.mode === 'debian' ? null : '/cgi-bin/luci/admin/status'));
     }
     var tws = $('tile-wifi-settings'); if(tws) tws.style.display = (s.mode === 'debian') ? 'none' : '';
+    var netSec = $('sec-network'); if(netSec) netSec.style.display = (s.mode === 'debian') ? '' : 'none';
+    var navNet = $('nav-network'); if(navNet) navNet.style.display = (s.mode === 'debian') ? '' : 'none';
     var ttq = $('tile-traffic-quick'); if(ttq) ttq.style.display = (s.mode === 'debian') ? 'none' : '';
     if(s.mode === 'debian'){
       document.querySelectorAll('.luci-link').forEach(function(el){ el.style.display = 'none'; });
@@ -575,7 +637,7 @@
   setInterval(loadStatus, 5000);
 
   /* Подсветка активного раздела в сайдбаре при прокрутке */
-  var spySecs = ['sec-overview','sec-internet','sec-wifi','sec-devices','sec-services','sec-storage','sec-access','sec-system'];
+  var spySecs = ['sec-overview','sec-internet','sec-wifi','sec-network','sec-devices','sec-services','sec-storage','sec-access','sec-system'];
   function spy(){
     var y = window.scrollY + 140, cur = spySecs[0];
     spySecs.forEach(function(id){

@@ -1009,6 +1009,81 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         s = mod.build_status()
         self.assertIn("vpn_client", s["services"])
 
+    def test_panel_network_info_and_no_secret_leak(self):
+        import tempfile as _tf
+        mod = self._load_panel()
+        with _tf.TemporaryDirectory() as td:
+            td = Path(td)
+            (td / "hostapd.conf").write_text(
+                "ssid=MEGAVOLT1\nchannel=44\nhw_mode=a\ncountry_code=RU\nwpa_passphrase=SUPERSECRET123\n")
+            (td / "dnsmasq.conf").write_text(
+                "dhcp-range=192.168.5.100,192.168.5.200,255.255.255.0,24h\nserver=1.1.1.1\n")
+            old_h, old_d = mod.HOSTAPD_CONF, mod.DNSMASQ_CONF
+            mod.HOSTAPD_CONF, mod.DNSMASQ_CONF = str(td / "hostapd.conf"), str(td / "dnsmasq.conf")
+            try:
+                ws = mod.wifi_settings()
+                self.assertEqual(ws["ap_ssid"], "MEGAVOLT1")
+                self.assertEqual(ws["ap_channel"], "44")
+                self.assertEqual(ws["ap_country"], "RU")
+                self.assertTrue(ws["ap_password_set"])
+                self.assertNotIn("SUPERSECRET123", repr(ws))
+                ds = mod.dhcp_settings()
+                self.assertEqual(ds["range"]["start"], "192.168.5.100")
+                self.assertEqual(ds["range"]["lease"], "24h")
+                self.assertEqual(ds["upstream_dns"], "1.1.1.1")
+                ni = mod.network_info()
+                self.assertIn("lan_ip", ni)
+                s = mod.build_status()
+                for k in ("network", "wifi_settings", "dhcp_settings"):
+                    self.assertIn(k, s)
+                self.assertNotIn("SUPERSECRET123", mod.status_text(s))
+            finally:
+                mod.HOSTAPD_CONF, mod.DNSMASQ_CONF = old_h, old_d
+
+    def test_panel_api_admin_key_gating(self):
+        import http.client, http.server, json as _json, subprocess as _sp, threading as _th
+        mod = self._load_panel()
+        calls = []
+        class _R:
+            returncode = 0; stdout = ""; stderr = ""
+        orig_run, orig_key = _sp.run, mod.PCR_ADMIN_KEY
+        _sp.run = lambda cmd, **kw: (calls.append(list(cmd)), _R())[1]
+        mod.PCR_ADMIN_KEY = "testkey123"
+        srv = http.server.HTTPServer(("127.0.0.1", 0), mod.Handler)
+        port = srv.server_address[1]
+        th = _th.Thread(target=srv.serve_forever, daemon=True); th.start()
+        def post(body, key=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            headers = {"Content-Type": "application/json"}
+            if key: headers["X-PCR-Admin"] = key
+            conn.request("POST", "/api/network", body=_json.dumps(body), headers=headers)
+            r = conn.getresponse(); data = r.read().decode(); conn.close()
+            return r.status, data
+        try:
+            self.assertEqual(post({"action": "wifi_apply"})[0], 401)
+            self.assertEqual(post({"action": "wifi_apply"}, key="wrong")[0], 401)
+            self.assertEqual(post({"action": "rm_rf"}, key="testkey123")[0], 400)
+            code, out = post({"action": "wifi_apply"}, key="testkey123")
+            self.assertEqual(code, 200)
+            self.assertTrue(_json.loads(out)["ok"])
+            self.assertIn(["systemctl", "restart", "hostapd.service"], calls)
+        finally:
+            srv.shutdown(); srv.server_close()
+            _sp.run, mod.PCR_ADMIN_KEY = orig_run, orig_key
+
+    def test_dashboard_network_section_and_buttons(self):
+        html = (ROOT / "openwrt/files/www/pc-router.html").read_text()
+        for needle in ('id="sec-network"', 'id="nav-network"', "apiAction('wifi_apply')",
+                       "apiAction('dhcp_rescan')", "apiAction('lan_rescan')",
+                       "apiAction('vpn_restart')", "fillNetwork", 'meta[name="pcr-admin"]',
+                       'id="net-lan-ip"', 'id="ws-ap-ssid"', 'id="ds-range"'):
+            self.assertIn(needle, html, needle)
+
+    def test_desktop_installer_panel_admin_key(self):
+        r = run(["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("PCR_ADMIN_KEY", r.stdout)
+
     def test_panel_lan_ip_env_preferred(self):
         mod = self._load_panel()
         old = os.environ.get("LAN_IP")

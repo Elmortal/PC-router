@@ -691,6 +691,21 @@ run mkdir -p "$PANEL_DIR"
 run cp "$SCRIPT_DIR/pc-router-panel.py" "$PANEL_DIR/pc-router-panel.py"
 run cp "$ROOT_DIR/openwrt/files/www/pc-router.html" "$PANEL_DIR/pc-router.html"
 systemd_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\"/g; s/\$/\$\$/g'; }
+# Ключ администратора для кнопок панели (POST /api/*): генерируем один раз,
+# храним в том же 0600 env-файле; при повторных запусках не меняем, если уже есть.
+PCR_ADMIN_KEY_VALUE=""
+if [ -f /etc/pc-router/pc-router.env ]; then
+    PCR_ADMIN_KEY_VALUE="$(grep -E '^PCR_ADMIN_KEY=' /etc/pc-router/pc-router.env 2>/dev/null | head -n1 | cut -d"'" -f2 || true)"
+fi
+if [ -z "$PCR_ADMIN_KEY_VALUE" ]; then
+    PCR_ADMIN_KEY_VALUE="$(openssl rand -hex 16 2>/dev/null || head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "+ echo \"PCR_ADMIN_KEY='<генерируется>'\" >> /etc/pc-router/pc-router.env (chmod 0600)"
+    else
+        echo "PCR_ADMIN_KEY='$PCR_ADMIN_KEY_VALUE'" >> /etc/pc-router/pc-router.env
+        chmod 0600 /etc/pc-router/pc-router.env
+    fi
+fi
 write_file /etc/systemd/system/pc-router-panel.service <<EOF
 [Unit]
 Description=PC-router panel (Debian profile)
@@ -703,6 +718,7 @@ Environment="AP_SSID=$(systemd_escape "$AP_SSID")"
 Environment="STA_IFACE=$(systemd_escape "$STA_IFACE")"
 Environment="AP_IFACE=$(systemd_escape "$AP_IFACE")"
 Environment="PC_ROUTER_PANEL_HTML=$(systemd_escape "$PANEL_DIR/pc-router.html")"
+Environment="PCR_ADMIN_KEY=$(systemd_escape "$PCR_ADMIN_KEY_VALUE")"
 ExecStart=/usr/bin/python3 $PANEL_DIR/pc-router-panel.py --host 0.0.0.0 --port 80
 Restart=always
 RestartSec=3
