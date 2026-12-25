@@ -44,6 +44,8 @@ VPN_BIN_DEST = os.environ.get("PCR_VPN_BIN_DEST", "/usr/local/sbin/pc-router-vpn
 COMMON_DEST = os.environ.get("PCR_COMMON_DEST", "/usr/libexec/pc-router/common.sh")
 VPN_APP_DIR = os.environ.get("PCR_VPN_APP_DIR", "/opt/vpn-provider")
 VPNAPP_UNIT = os.environ.get("PCR_VPNAPP_UNIT", "/etc/systemd/system/pc-router-vpnapp.service")
+UPLINK_NM_FILE = os.environ.get("PCR_UPLINK_NM_FILE",
+                                "/etc/NetworkManager/system-connections/pc-router-uplink")
 try:
     UPDATE_RESTART_DELAY = float(os.environ.get("PCR_UPDATE_DELAY", "1.5"))
 except Exception:
@@ -1389,6 +1391,76 @@ def _api_vpn_archive(self, body):
                "application/json; charset=utf-8")
 
 
+# ── Готовая команда полного обновления системы (для терминала) ──────────────
+def _shq(v):
+    """Значение в одиночных кавычках для shell (вложенные кавычки экранируем)."""
+    return "'" + str(v).replace("'", "'\\''") + "'"
+
+
+def _uplink_password_from_nm():
+    """Пароль аплинка из keyfile NetworkManager (панель работает root-ом)."""
+    m = re.search(r"(?m)^psk=(.+)$", _read_text(UPLINK_NM_FILE))
+    return m.group(1).strip() if m else ""
+
+
+def system_update_command():
+    """Полная команда обновления из терминала, собранная из ТЕКУЩЕЙ конфигурации:
+    пользователю остаётся только вставить её целиком — набирать руками нечего.
+    Пароли подставляются из живых конфигов (hostapd / NM-keyfile); если какой-то
+    прочитать не удалось — честный плейсхолдер + подсказка в notes."""
+    env = read_env_file()
+    notes = []
+    repo = _repo_dir() or "~/PC-router"
+    parts = []
+    ap_ssid = env.get("AP_SSID") or wifi_settings().get("ap_ssid") or "PC-Router"
+    parts.append("AP_SSID=" + _shq(ap_ssid))
+    ap_pw = _read_kv_file(HOSTAPD_CONF).get("wpa_passphrase", "")
+    if ap_pw:
+        parts.append("AP_PASSWORD=" + _shq(ap_pw))
+    else:
+        notes.append("Пароль WiFi-точки не задан (открытая сеть) — AP_PASSWORD в команду не добавлен.")
+    up_ssid = _uplink_ssid() or env.get("UPLINK_SSID", "")
+    if up_ssid:
+        parts.append("UPLINK_SSID=" + _shq(up_ssid))
+    up_pw = _uplink_password_from_nm()
+    if up_pw:
+        parts.append("UPLINK_PASSWORD=" + _shq(up_pw))
+        notes.append("Пароли подставлены из текущих конфигов роутера. Команду видите только вы "
+                     "(нужен ключ администратора панели) — не показывайте экран посторонним.")
+    elif up_ssid:
+        parts.append("UPLINK_PASSWORD='ваш-пароль'")
+        notes.append("Замените 'ваш-пароль' на пароль от основной сети перед запуском "
+                     "(прочитать его из NetworkManager не удалось).")
+    lan_ip = _lan_ip()
+    if lan_ip:
+        parts.append("LAN_IP=" + _shq(lan_ip))
+    if env.get("TIME_ZONE"):
+        parts.append("TIME_ZONE=" + _shq(env["TIME_ZONE"]))
+    if env.get("WIFI_COUNTRY"):
+        parts.append("WIFI_COUNTRY=" + _shq(env["WIFI_COUNTRY"]))
+    if env.get("STORAGE_MOUNT") and env["STORAGE_MOUNT"] != "/mnt/storage":
+        parts.append("STORAGE_PATH=" + _shq(env["STORAGE_MOUNT"]))
+    parts.append("ENABLE_TAILSCALE=" + _shq(env.get("ENABLE_TAILSCALE", "1")))
+    if Path(ZAPRET_BIN).is_file() or env.get("ENABLE_ZAPRET") == "1":
+        parts.append("ENABLE_ZAPRET=1")
+    if Path(VPN_CLIENT_CONF).is_file():
+        parts.append("VPN_CLIENT_CONF_FILE=" + _shq(VPN_CLIENT_CONF))
+    cmd = ("cd %s && git pull --ff-only && sudo %s "
+           "./scripts/debian-desktop/install-router-desktop.sh" % (_shq(repo), " ".join(parts)))
+    notes.append("Команда обновит код из git и пере-запустит установщик с вашей текущей "
+                 "конфигурацией (пароли, сеть, VPN, Zapret — всё как сейчас).")
+    return {"command": cmd, "notes": notes}
+
+
+def _api_system_command(self):
+    if not self._check_admin():
+        self._send('{"ok":false,"error":"нужен ключ администратора панели"}\n',
+                   "application/json; charset=utf-8", 401)
+        return
+    self._send(json.dumps({"ok": True, **system_update_command()}, ensure_ascii=False) + "\n",
+               "application/json; charset=utf-8")
+
+
 class Handler(BaseHTTPRequestHandler):
     def _run_service(self, action):
         """Применить действие панели фиксированным списком команд (без shell из запроса)."""
@@ -1504,6 +1576,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/update-check":
             _api_update_check(self)
+            return
+        if path == "/api/system-command":
+            _api_system_command(self)
             return
         if path == "/cgi-bin/pc-router-status.cgi":
             s = build_status()
