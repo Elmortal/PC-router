@@ -105,6 +105,11 @@ AP+STA одновременно — в этом случае поставьте 
 Всё делается с любого Linux-компьютера (или Live USB) с интернетом и Python 3.
 **Целевой диск ПК будет стёрт** — сначала сделайте бэкапы данных с него.
 
+> **Полное руководство по установке и настройке** (готовый релизный образ,
+> установка с флешки/на диск, первая настройка, Home Assistant, VPN,
+> Zapret, удалённый доступ, обновления и откат) — [docs/INSTALL.md](docs/INSTALL.md).
+> Ниже — короткая версия и сборка со своими настройками.
+
 ```bash
 # 0) Диагностика ОБЯЗАТЕЛЬНО на целевом ПК (Live USB этой же машины подойдёт):
 ./install.sh detect            # или: ./scripts/detect-hardware.sh --json
@@ -383,7 +388,7 @@ openwrt/files/             overlay в образ: службы, hotplug, uci-def
 docker-compose.yml         те же сервисы для QEMU/внешнего запуска
 homeassistant/             базовая configuration.yaml (копируется при сборке)
 tests/                     unittest по всему выше
-docs/                      HOMEASSISTANT.md, TROUBLESHOOTING.md, ARCHITECTURE.md, WINDOWS.md, UPDATES.md
+docs/                      INSTALL.md (полное руководство), HOMEASSISTANT.md, TROUBLESHOOTING.md, ARCHITECTURE.md, WINDOWS.md, UPDATES.md
 windows/                   build-image.ps1, qemu-test.ps1, build-in-wsl.sh (сборка/тест из Windows)
 ```
 
