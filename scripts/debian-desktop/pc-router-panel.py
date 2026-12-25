@@ -46,11 +46,17 @@ VPN_APP_DIR = os.environ.get("PCR_VPN_APP_DIR", "/opt/vpn-provider")
 VPNAPP_UNIT = os.environ.get("PCR_VPNAPP_UNIT", "/etc/systemd/system/pc-router-vpnapp.service")
 UPLINK_NM_FILE = os.environ.get("PCR_UPLINK_NM_FILE",
                                 "/etc/NetworkManager/system-connections/pc-router-uplink")
+ROUTES_FILE = os.environ.get("PCR_ROUTES_FILE", "/etc/pc-router/static-routes.txt")
+ROUTES_SCRIPT = os.environ.get("PCR_ROUTES_SCRIPT", "/usr/local/sbin/pc-router-routes.sh")
+ROUTES_UNIT = os.environ.get("PCR_ROUTES_UNIT", "/etc/systemd/system/pc-router-routes.service")
+CONTAINER_ALLOWLIST = {"homeassistant", "home-assistant", "filebrowser", "mosquitto",
+                       "zigbee2mqtt", "transmission"}
 try:
     UPDATE_RESTART_DELAY = float(os.environ.get("PCR_UPDATE_DELAY", "1.5"))
 except Exception:
     UPDATE_RESTART_DELAY = 1.5
-API_ACTIONS = {"wifi_apply", "wifi_restart", "dhcp_rescan", "lan_rescan", "vpn_restart"}
+API_ACTIONS = {"wifi_apply", "wifi_restart", "dhcp_rescan", "lan_rescan", "vpn_restart",
+               "wol", "container_restart", "reboot", "poweroff"}
 def _detect_sta():
     names = [p.name for p in sorted(Path("/sys/class/net").glob("wl*"))]
     for pref in ("wlo", "wlp"):
@@ -483,6 +489,11 @@ def effective_settings():
         "ap_max_sta": _kv_int(hc, "max_num_sta"),
         "ap_wmm": _kv_bool(hc, "wmm_enabled", True),
         "dhcp_range": ds["range"], "upstream_dns": ds["upstream_dns"],
+        "dns_servers": parse_dns_servers(_read_text(DNSMASQ_CONF)),
+        "dhcp_hosts": parse_dhcp_hosts(_read_text(DNSMASQ_CONF)),
+        "static_routes": parse_static_routes(_read_text(ROUTES_FILE)),
+        "port_forwards": parse_port_forwards(nft_text),
+        "blocked_macs": parse_blocked_macs(nft_text),
         "uplink_ssid": _uplink_ssid(),
         "uplink_password_set": _uplink_password_set(),
         "zapret_installed": Path(ZAPRET_BIN).is_file(),
@@ -627,6 +638,7 @@ def status_text(s):
 
 _IPV4_RE = re.compile(r"^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$")
 _LEASE_RE = re.compile(r"^(\d+[smhdw]|\d+|infinite)$")
+_MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
 _COUNTRY_RE = re.compile(r"^[A-Z]{2}$")
 _TZ_RE = re.compile(r"^[A-Za-z0-9_+\-]+(/[A-Za-z0-9_+\-]+){0,2}$")
 _HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
@@ -830,6 +842,84 @@ def validate_settings(st):
             bad("timezone", "часовый пояс вида Europe/Moscow")
     if "hostname" in st and not _HOST_RE.match(str(st["hostname"])):
         bad("hostname", "имя хоста: буквы/цифры/дефис, до 63 символов")
+    if "dns_servers" in st:
+        v = st["dns_servers"]
+        if not isinstance(v, list) or len(v) > 8 or any(not _valid_ipv4(x) for x in v):
+            bad("dns_servers", "DNS-серверы: список до 8 валидных IPv4-адресов")
+    if "dhcp_hosts" in st:
+        v = st["dhcp_hosts"]
+        if not isinstance(v, list) or len(v) > 128:
+            bad("dhcp_hosts", "резервации: список до 128 записей")
+        else:
+            seen_m, seen_i = set(), set()
+            for h in v:
+                if not isinstance(h, dict):
+                    bad("dhcp_hosts", "каждая резервация — объект {mac, ip, name}"); break
+                mac = str(h.get("mac") or "").lower(); ip = str(h.get("ip") or ""); nm = str(h.get("name") or "")
+                if not _MAC_RE.match(mac):
+                    bad("dhcp_hosts", "невалидный MAC: %s" % mac); break
+                if not _valid_ipv4(ip):
+                    bad("dhcp_hosts", "невалидный IP: %s" % ip); break
+                if nm and not _HOST_RE.match(nm):
+                    bad("dhcp_hosts", "невалидное имя: %s" % nm); break
+                if mac in seen_m or ip in seen_i:
+                    bad("dhcp_hosts", "дублирующиеся MAC/IP в резервациях"); break
+                if lan_now and _valid_ipv4(lan_now) and not ip.startswith(lan_now.rsplit(".", 1)[0] + "."):
+                    bad("dhcp_hosts", "IP резервации вне подсети LAN"); break
+                seen_m.add(mac); seen_i.add(ip)
+    if "static_routes" in st:
+        v = st["static_routes"]
+        if not isinstance(v, list) or len(v) > 64:
+            bad("static_routes", "маршруты: список до 64 записей")
+        else:
+            seen = set()
+            for r in v:
+                if not isinstance(r, dict):
+                    bad("static_routes", "каждый маршрут — объект {network, prefix, gateway, device}"); break
+                net = str(r.get("network") or ""); gw = str(r.get("gateway") or ""); dev = str(r.get("device") or "")
+                try:
+                    pref = int(r.get("prefix"))
+                except Exception:
+                    pref = -1
+                if not _valid_ipv4(net) or not _valid_ipv4(gw):
+                    bad("static_routes", "невалидные сеть/шлюз маршрута"); break
+                if not (0 <= pref <= 32):
+                    bad("static_routes", "префикс маршрута: 0-32"); break
+                if dev and not re.match(r"^[A-Za-z0-9_.\-]{1,15}$", dev):
+                    bad("static_routes", "невалидное имя интерфейса: %s" % dev); break
+                if (net, pref) in seen:
+                    bad("static_routes", "дублирующийся маршрут %s/%d" % (net, pref)); break
+                seen.add((net, pref))
+    if "port_forwards" in st:
+        v = st["port_forwards"]
+        if not isinstance(v, list) or len(v) > 64:
+            bad("port_forwards", "пробросы портов: список до 64 записей")
+        else:
+            seen = set()
+            for f in v:
+                if not isinstance(f, dict):
+                    bad("port_forwards", "каждый проброс — объект {proto, wan_port, lan_ip, lan_port}"); break
+                proto = str(f.get("proto") or ""); lip = str(f.get("lan_ip") or "")
+                try:
+                    wp = int(f.get("wan_port")); lp = int(f.get("lan_port"))
+                except Exception:
+                    wp = lp = -1
+                if proto not in ("tcp", "udp", "both"):
+                    bad("port_forwards", "протокол: tcp, udp или both"); break
+                if not (1 <= wp <= 65535 and 1 <= lp <= 65535):
+                    bad("port_forwards", "порты: 1-65535"); break
+                if not _valid_ipv4(lip):
+                    bad("port_forwards", "невалидный LAN IP: %s" % lip); break
+                if lan_now and _valid_ipv4(lan_now) and not lip.startswith(lan_now.rsplit(".", 1)[0] + "."):
+                    bad("port_forwards", "LAN IP проброса вне подсети LAN"); break
+                if (proto, wp) in seen:
+                    bad("port_forwards", "дублирующийся проброс %s/%d" % (proto, wp)); break
+                seen.add((proto, wp))
+    if "blocked_macs" in st:
+        v = st["blocked_macs"]
+        if (not isinstance(v, list) or len(v) > 256
+                or any(not _MAC_RE.match(str(x)) for x in v)):
+            bad("blocked_macs", "блокировка: список MAC-адресов (вид aa:bb:cc:dd:ee:ff)")
     return errs
 
 
@@ -891,17 +981,33 @@ def apply_wifi(st):
 
 def apply_dhcp(st):
     cur = dhcp_settings()["range"] or {}
-    updates = {}
+    text = _read_text(DNSMASQ_CONF)
+    changed = False
     if any(k in st for k in ("pool_start", "pool_end", "lease")):
         start = st.get("pool_start", cur.get("start", ""))
         end = st.get("pool_end", cur.get("end", ""))
         mask = st.get("pool_netmask", cur.get("netmask", "255.255.255.0"))
         lease = st.get("lease", cur.get("lease", "12h"))
-        updates["dhcp-range"] = "%s,%s,%s,%s" % (start, end, mask, lease)
-    if st.get("upstream_dns"):
-        updates["server"] = st["upstream_dns"]
-    if updates:
-        _atomic_write(DNSMASQ_CONF, _set_kv_lines(_read_text(DNSMASQ_CONF), updates))
+        text = _set_kv_lines(text, {"dhcp-range": "%s,%s,%s,%s" % (start, end, mask, lease)})
+        changed = True
+    if "dns_servers" in st:
+        servers = [s for s in (st.get("dns_servers") or []) if s]
+        text = _set_multi_kv(text, "server", servers)
+        changed = True
+    elif st.get("upstream_dns"):
+        text = _set_multi_kv(text, "server", [st["upstream_dns"]])
+        changed = True
+    if "dhcp_hosts" in st:
+        values = []
+        for h in (st.get("dhcp_hosts") or []):
+            v = "%s,%s" % (str(h.get("mac", "")).lower(), h.get("ip", ""))
+            if h.get("name"):
+                v += "," + str(h["name"])
+            values.append(v)
+        text = _set_multi_kv(text, "dhcp-host", values)
+        changed = True
+    if changed:
+        _atomic_write(DNSMASQ_CONF, text)
     return _restart("dnsmasq.service")
 
 
@@ -1021,7 +1127,10 @@ def apply_system(st):
 def apply_settings(st):
     plan = [
         ("lan", ("lan_ip",), apply_lan),
-        ("dhcp", ("pool_start", "pool_end", "lease", "upstream_dns"), apply_dhcp),
+        ("dhcp", ("pool_start", "pool_end", "lease", "upstream_dns", "dns_servers", "dhcp_hosts"), apply_dhcp),
+        ("routes", ("static_routes",), apply_routes),
+        ("portfwd", ("port_forwards",), apply_portfwd),
+        ("blocked", ("blocked_macs",), apply_blocked),
         ("wifi", ("ap_ssid", "ap_password", "ap_open", "ap_channel", "ap_hw_mode",
                   "ap_country", "ap_hidden", "ap_max_sta", "ap_wmm"), apply_wifi),
         ("uplink", ("uplink_ssid", "uplink_password"), apply_uplink),
@@ -1461,6 +1570,220 @@ def _api_system_command(self):
                "application/json; charset=utf-8")
 
 
+# ── Продвинутые настройки сети (уровень выше LuCI) ──────────────────────────
+def _set_multi_kv(text, key, values):
+    """Заменить все строки key= на заданный список значений (повторяющиеся ключи)."""
+    out = []
+    inserted = False
+    for line in text.splitlines():
+        if line.strip().startswith(key + "="):
+            if not inserted:
+                out.extend("%s=%s" % (key, v) for v in values)
+                inserted = True
+            continue
+        out.append(line)
+    if not inserted:
+        out.extend("%s=%s" % (key, v) for v in values)
+    return "\n".join(out) + "\n"
+
+
+def parse_dns_servers(text):
+    return [l.strip()[len("server="):].strip() for l in text.splitlines()
+            if l.strip().startswith("server=") and l.strip()[len("server="):].strip()]
+
+
+def parse_dhcp_hosts(text):
+    hosts = []
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("dhcp-host="):
+            parts = [x.strip() for x in s[len("dhcp-host="):].split(",")]
+            if not parts or not parts[0]:
+                continue
+            ip = next((x for x in parts[1:] if _valid_ipv4(x)), "")
+            name = next((x for x in parts[1:] if x and not _valid_ipv4(x)), "")
+            hosts.append({"mac": parts[0], "ip": ip, "name": name})
+    return hosts
+
+
+def parse_blocked_macs(text):
+    m = re.search(r"# pc-router-blocked-begin\n(.*?)# pc-router-blocked-end", text, re.S)
+    if not m:
+        return []
+    return re.findall(r"ether saddr\s+([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\s+drop", m.group(1))
+
+
+def set_blocked_block(text, macs):
+    """Управляемый блок ether-drop в forward-цепочке (перед established-accept)."""
+    t = re.sub(r" *# pc-router-blocked-begin\n.*? *# pc-router-blocked-end\n", "", text, flags=re.S)
+    if not macs:
+        return t if t.endswith("\n") else t + "\n"
+    block = ["        # pc-router-blocked-begin"]
+    seen = set()
+    for mm in macs:
+        low = str(mm).lower()
+        if low not in seen:
+            seen.add(low)
+            block.append("        ether saddr %s drop" % low)
+    block.append("        # pc-router-blocked-end")
+    out = []
+    in_fwd = False
+    done = False
+    for line in t.splitlines():
+        if not done and in_fwd and "ct state established,related accept" in line:
+            out.extend(block)
+            done = True
+        out.append(line)
+        if "chain forward" in line:
+            in_fwd = True
+    return "\n".join(out) + "\n"
+
+
+def parse_port_forwards(text):
+    merged = {}
+    order = []
+    for proto, wan, ip, lan in re.findall(
+            r'iifname\s+"[^"]+"\s+(tcp|udp)\s+dport\s+(\d+)\s+dnat to\s+([\d.]+):(\d+)', text):
+        key = (wan, ip, lan)
+        if key not in merged:
+            merged[key] = {"proto": proto, "wan_port": int(wan), "lan_ip": ip, "lan_port": int(lan)}
+            order.append(key)
+        elif merged[key]["proto"] != proto:
+            merged[key]["proto"] = "both"
+    return [merged[k] for k in order]
+
+
+def set_portfwd_block(text, fwds):
+    """Управляемые блоки проброса портов: nat-prerouting цепочка + forward accept."""
+    up = _nft_uplink_if(text)
+    t = re.sub(r" *# pc-router-portfwd-begin\n.*? *# pc-router-portfwd-end\n", "", text, flags=re.S)
+    t = re.sub(r" *# pc-router-portfwd-fwd-begin\n.*? *# pc-router-portfwd-fwd-end\n", "", t, flags=re.S)
+    if not fwds or not up:
+        return t if t.endswith("\n") else t + "\n"
+    nat_lines, fwd_lines = [], []
+    for f in fwds:
+        protos = ["tcp", "udp"] if f["proto"] == "both" else [f["proto"]]
+        for pp in protos:
+            nat_lines.append('        iifname "%s" %s dport %d dnat to %s:%d'
+                             % (up, pp, int(f["wan_port"]), f["lan_ip"], int(f["lan_port"])))
+            fwd_lines.append("        ip daddr %s %s dport %d accept"
+                             % (f["lan_ip"], pp, int(f["lan_port"])))
+    nat_block = (["    # pc-router-portfwd-begin",
+                  "    chain portfwd_prerouting {",
+                  "        type nat hook prerouting priority dstnat; policy accept;"]
+                 + nat_lines + ["    }", "    # pc-router-portfwd-end"])
+    fwd_block = (["        # pc-router-portfwd-fwd-begin"] + fwd_lines
+                 + ["        # pc-router-portfwd-fwd-end"])
+    out = []
+    done_nat = False
+    done_fwd = False
+    in_fwd = False
+    for line in t.splitlines():
+        if not done_nat and "chain postrouting" in line:
+            out.extend(nat_block)
+            done_nat = True
+        if not done_fwd and in_fwd and "ct state established,related accept" in line:
+            out.extend(fwd_block)
+            done_fwd = True
+        out.append(line)
+        if "chain forward" in line:
+            in_fwd = True
+    return "\n".join(out) + "\n"
+
+
+def parse_static_routes(text):
+    routes = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        m = re.match(r"^(\d+\.\d+\.\d+\.\d+)/(\d+)\s+via\s+(\d+\.\d+\.\d+\.\d+)(?:\s+dev\s+(\S+))?$", s)
+        if m:
+            routes.append({"network": m.group(1), "prefix": int(m.group(2)),
+                           "gateway": m.group(3), "device": m.group(4) or ""})
+    return routes
+
+
+def format_route(r):
+    s = "%s/%d via %s" % (r["network"], int(r["prefix"]), r["gateway"])
+    if r.get("device"):
+        s += " dev %s" % r["device"]
+    return s
+
+
+def ensure_routes_unit():
+    """Скрипт + юнит статических маршрутов (создаём один раз при первом применении)."""
+    Path(ROUTES_SCRIPT).parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(ROUTES_SCRIPT,
+                  "#!/bin/sh\n# PC-router: статические маршруты (правит панель)\n"
+                  "while read -r l; do\n  case \"$l\" in ''|'#'*) continue;; esac\n"
+                  "  ip route replace $l || true\ndone < %s\n" % ROUTES_FILE, 0o755)
+    Path(ROUTES_UNIT).parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(ROUTES_UNIT,
+                  "[Unit]\nDescription=PC-router static routes\nAfter=network-online.target\n"
+                  "Wants=network-online.target\n\n[Service]\nType=oneshot\n"
+                  "ExecStart=/bin/sh %s\nRemainAfterExit=yes\n\n"
+                  "[Install]\nWantedBy=multi-user.target\n" % ROUTES_SCRIPT, 0o644)
+    _exec([["systemctl", "daemon-reload"], ["systemctl", "enable", "pc-router-routes.service"]])
+
+
+def apply_routes(st):
+    new_routes = st.get("static_routes") or []
+    old_routes = parse_static_routes(_read_text(ROUTES_FILE))
+    Path(ROUTES_FILE).parent.mkdir(parents=True, exist_ok=True)
+    body = "\n".join(format_route(r) for r in new_routes)
+    _atomic_write(ROUTES_FILE, (body + "\n") if body else "# пока нет статических маршрутов\n", 0o644)
+    ensure_routes_unit()
+    new_keys = {(r["network"], int(r["prefix"])) for r in new_routes}
+    cmds = [["ip", "route", "del", "%s/%d" % (r["network"], int(r["prefix"]))]
+            for r in old_routes if (r["network"], int(r["prefix"])) not in new_keys]
+    ok, out = _exec(cmds)
+    ok2, out2 = _exec([["/bin/sh", ROUTES_SCRIPT]])
+    return (ok and ok2), out + out2
+
+
+def apply_portfwd(st):
+    text = _read_text(NFT_FILE)
+    new = set_portfwd_block(text, st.get("port_forwards") or [])
+    if new == text:
+        return True, ""
+    wok, wout = _write_nft(new)
+    if not wok:
+        return False, wout
+    return _restart("pc-router-firewall.service")
+
+
+def apply_blocked(st):
+    text = _read_text(NFT_FILE)
+    new = set_blocked_block(text, st.get("blocked_macs") or [])
+    if new == text:
+        return True, ""
+    wok, wout = _write_nft(new)
+    if not wok:
+        return False, wout
+    return _restart("pc-router-firewall.service")
+
+
+def send_wol(mac):
+    """Magic packet Wake-on-LAN бродкастом в LAN (исходный адрес — IP роутера)."""
+    hexmac = str(mac).replace(":", "").lower()
+    if not re.fullmatch(r"[0-9a-f]{12}", hexmac):
+        raise ValueError("невалидный MAC")
+    packet = bytes([0xFF] * 6) + bytes.fromhex(hexmac) * 16
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        src = _lan_ip()
+        if src:
+            try:
+                s.bind((src, 0))
+            except Exception:
+                pass
+        s.sendto(packet, ("255.255.255.255", 9))
+    finally:
+        s.close()
+
+
 class Handler(BaseHTTPRequestHandler):
     def _run_service(self, action):
         """Применить действие панели фиксированным списком команд (без shell из запроса)."""
@@ -1507,6 +1830,38 @@ class Handler(BaseHTTPRequestHandler):
         if action not in API_ACTIONS:
             self._send('{"ok":false,"error":"неизвестное действие"}\n',
                        "application/json; charset=utf-8", 400)
+            return
+        if action == "wol":
+            mac = str(body.get("mac") or "")
+            if not _MAC_RE.match(mac):
+                self._send(json.dumps({"ok": False, "action": action, "error": "невалидный MAC"}, ensure_ascii=False) + "\n",
+                           "application/json; charset=utf-8", 400)
+                return
+            try:
+                send_wol(mac)
+                ok, out = True, "Wake-on-LAN пакет отправлен на %s" % mac
+            except Exception as e:
+                ok, out = False, str(e)
+            self._send(json.dumps({"ok": ok, "action": action, "output": out}, ensure_ascii=False) + "\n",
+                       "application/json; charset=utf-8")
+            return
+        if action == "container_restart":
+            name = str(body.get("container") or "")
+            if name not in (CONTAINER_ALLOWLIST | set(docker_containers())):
+                self._send(json.dumps({"ok": False, "action": action, "error": "неизвестный контейнер"}, ensure_ascii=False) + "\n",
+                           "application/json; charset=utf-8", 400)
+                return
+            ok, out = _exec([["docker", "restart", name]], timeout=90)
+            self._send(json.dumps({"ok": ok, "action": action, "output": out[-300:]}, ensure_ascii=False) + "\n",
+                       "application/json; charset=utf-8")
+            return
+        if action in ("reboot", "poweroff"):
+            def _later():
+                time.sleep(1.0)
+                _exec([["systemctl", action]])
+            threading.Thread(target=_later, daemon=True).start()
+            self._send(json.dumps({"ok": True, "action": action, "output": "выполняю %s через секунду" % action}, ensure_ascii=False) + "\n",
+                       "application/json; charset=utf-8")
             return
         ok, out = self._run_service(action)
         self._send(json.dumps({"ok": ok, "action": action, "output": out[-300:]}, ensure_ascii=False) + "\n",
