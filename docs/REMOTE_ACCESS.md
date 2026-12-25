@@ -141,11 +141,8 @@ WireGuard+DDNS (разделы выше) и frp не исключают друг
    `FRP_SERVER_ADDR=<IP или домен вашего VPS>`, `FRP_SERVER_PORT=7000`,
    в `config.secrets.env`: `FRP_TOKEN=<тот же токен, что на frps>`.
    Пересоберите/обновите образ — frpc стартует сам и будет держать туннель.
-   (Debian-профиль: те же переменные передаются установщику, бинарник frpc
-   он скачает сам.)
 3. **Проверка.** Теперь `http://<VPS>:18123` — ваш Home Assistant,
-   `http://<VPS>:18080` — панель PC-router. На роутере: OpenWrt —
-   `logread | grep frpc`, Debian — `journalctl -u pc-router-frpc`.
+   `http://<VPS>:18080` — панель PC-router. На роутере: `logread | grep frpc`.
 4. **Человеческий домен + HTTPS (рекомендуется).** Трафик TCP-прокси frp
    идёт без TLS. Для публичного доступа поставьте на VPS Caddy по примеру
    [docs/frp/Caddyfile.example](frp/Caddyfile.example): DNS-записи
@@ -190,9 +187,7 @@ WireGuard+DDNS (разделы выше) и frp не исключают друг
    `CLOUDFLARE_TUNNEL_TOKEN=<токен из шага 2>`; пересоберите образ или
    обновитесь. Скрипт при первом старте **сам скачает бинарник cloudflared**
    с GitHub (нужен интернет, накапливается на хранилище на squashfs-образе).
-   Проверка: `logread | grep cloudflared` (OpenWrt) или
-   `journalctl -u pc-router-cloudflared` (Debian-профиль: там токен задаётся
-   переменной `CLOUDFLARE_TUNNEL_TOKEN=...` установщику).
+   Проверка: `logread | grep cloudflared`.
 6. **Проверка снаружи.** С телефона без WiFi дома (или через мобильный интернет)
    открой `https://home.example.com` — сначала код доступа Cloudflare
    (если включена Access-политика), затем обычный экран входа HA.
@@ -227,7 +222,6 @@ WireGuard+DDNS (разделы выше) и frp не исключают друг
    На уже работающем устройстве можно положить файлы вручную:
    `/etc/cloudflared/config.yml` + `/etc/cloudflared/<TunnelID>.json` (600)
    и включить службу `/etc/init.d/pc-router-cloudflared`.
-   Debian-профиль: те же три переменные — установщику.
 5. **Проверка** — как в remote-режиме (`logread | grep cloudflared`, затем домены снаружи).
 
 Честные отличия локального режима от remote (Zero Trust):

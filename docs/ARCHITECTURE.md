@@ -13,9 +13,10 @@ NAS для внешнего диска и хост Home Assistant. Всё это
   дальше это обычный роутер (LuCI, sysupgrade, watchdog), не требующий хостовой ОС.
 - Гипервизор (Proxmox + VM OpenWrt + VM HAOS) — гибче, но жрёт RAM и усложняет
   проброс WiFi/USB; для одного ПК избыточно.
-- Debian-хост с hostapd дублировал бы ровно тот же стек менее роутерно
-  (нет LuCI/sysupgrade/штатного firewall). Поэтому Debian-вариант оставлен
-  как fallback «только сервисы» (`install-debian-services.sh`) и честно так назван.
+- Отдельного Debian-профиля в проекте больше нет: все функции (панель, Zapret,
+  VPN, HA) реализованы в самом OpenWrt-образе; второй стек (хостовой
+  hostapd/NetworkManager/systemd) только дублировал бы его менее роутерно
+  (нет LuCI/sysupgrade/штатного firewall) — поэтому он удалён полностью.
 
 ## Сеть: три режима, один генератор
 
@@ -70,7 +71,7 @@ NAS для внешнего диска и хост Home Assistant. Всё это
 `docker-compose.yml`). Причины: compose в пакетах OpenWrt встречается не во
 всех версиях и тянет Python; procd-скрипт предсказуем, идемпотентен
 (inspect → start/create), сам ждёт dockerd и сидит в `START=99` после хранилища.
-Паритет образов/портов между тремя реализациями (OpenWrt, compose, Debian-юниты)
+Паритет образов/портов между двумя реализациями (OpenWrt и compose)
 проверяется автотестом `tests/test_repo_consistency.py`.
 
 HA получает `--network host --privileged`: host-сеть нужна для mDNS-дискавери,

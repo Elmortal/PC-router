@@ -1,6 +1,6 @@
 #!/bin/sh /etc/rc.common
 # PC-router: Zapret (nfqws, DPI desync) на OpenWrt.
-# Зеркалит Debian-профиль: стратегия — /etc/zapret/nfqws.args (подключается
+# Стратегия — /etc/zapret/nfqws.args (подключается
 # через @args), очередь 200, правила — таблица inet pcrzapret
 # (/etc/zapret/pc-router-queue.nft), своя таблица nft не затирается fw4.
 START=94

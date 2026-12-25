@@ -4,7 +4,7 @@
 # как /etc/frp/frps.toml и запустите: frps -c /etc/frp/frps.toml (или systemd-юнит).
 #
 # Токен ОБЯЗАН совпадать с FRP_TOKEN на роутере (config.secrets.env при сборке
-# образа или FRP_TOKEN при установке Debian-профиля).
+# образа).
 
 bindPort = 7000
 
