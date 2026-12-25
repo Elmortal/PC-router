@@ -499,6 +499,7 @@ ENABLE_DDNS='0'
 # Полный слепок конфигурации для веб-панели (раздел «Сеть» правит эти же файлы;
 # секреты — пароли WiFi/аплинка — сюда НЕ пишем, только факты наличия).
 AP_SSID='$AP_SSID'
+UPLINK_SSID='$UPLINK_SSID'
 WIFI_COUNTRY='$WIFI_COUNTRY'
 TIME_ZONE='$TIME_ZONE'
 ENABLE_TAILSCALE='$ENABLE_TAILSCALE'

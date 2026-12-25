@@ -397,6 +397,16 @@
         </div>
         <div class="small" style="margin-top:6px">Веб-обновление берёт свежие файлы панели из git и перезапускает панель. Системные изменения (пакеты, файрвол, сервисы) после обновления применяются повторным запуском установщика.</div>
         <div class="small" style="margin-top:10px" id="sys-update-note">Обновление с GitHub одной командой (SSH): <code>pc-router-update --system</code></div>
+        <div id="sys-cmd-block" style="margin-top:14px">
+          <div class="small" style="font-size:13px;color:var(--txt)">Готовая команда полного обновления системы — откройте терминал, вставьте целиком (Ctrl+Shift+V), ничего набирать руками:</div>
+          <pre id="sys-cmd" style="white-space:pre-wrap;word-break:break-all;background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.25);border-radius:8px;padding:10px;font-size:12px;max-height:190px;overflow:auto">…</pre>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="actbtn" onclick="copySysCmd()">Копировать команду</button>
+            <button class="actbtn" onclick="loadSysCmd(true)">Собрать заново</button>
+          </div>
+          <div class="small" id="sys-cmd-notes" style="margin-top:6px;white-space:pre-line"></div>
+        </div>
+
       </div>
     </section>
 
@@ -596,7 +606,7 @@
         var btn = $('btn-do-update');
         if(!j.ok){ if(stEl) stEl.textContent = 'ошибка проверки: ' + (j.error || '—'); return; }
         if(j.update_available){
-          if(stEl) stEl.textContent = 'доступна версия ' + j.latest + ' (сейчас ' + j.current + ')';
+          if(stEl) stEl.textContent = 'доступна версия ' + j.latest + ' (сейчас ' + j.current + ') — кнопка выше или готовая команда в терминале ниже';
           if(btn) btn.style.display = '';
         } else {
           if(stEl) stEl.textContent = 'у вас последняя версия: ' + (j.latest || j.current);
@@ -614,7 +624,7 @@
       .then(function(r){ return r.json(); })
       .then(function(j){
         if(stEl) stEl.textContent = j.ok ? ('Обновлено: ' + j.from + ' → ' + j.to + '. Панель перезапустится через пару секунд — обновите страницу.') : ('Ошибка обновления: ' + (j.error || j.output || j.step || '—'));
-        if(j.ok){ var btn = $('btn-do-update'); if(btn) btn.style.display = 'none'; }
+        if(j.ok){ var btn = $('btn-do-update'); if(btn) btn.style.display = 'none'; loadSysCmd(true); }
       })
       .catch(function(e){ if(stEl) stEl.textContent = 'ошибка: ' + e; });
   }
@@ -645,12 +655,44 @@
     };
     reader.readAsDataURL(f);
   }
+  var sysCmdLoaded = false;
+  var sysCmdValue = '';
+  function loadSysCmd(force){
+    if(sysCmdLoaded && !force) return;
+    var key = adminKey(); if(!key) return;
+    fetch('/api/system-command', {headers:{'X-PCR-Admin':key}})
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        if(!j.ok) return;
+        sysCmdLoaded = true; sysCmdValue = j.command || '';
+        var pre = $('sys-cmd'); if(pre) pre.textContent = sysCmdValue;
+        var notes = $('sys-cmd-notes'); if(notes) notes.textContent = (j.notes || []).join('\n');
+      })
+      .catch(function(){});
+  }
+  function copySysCmd(){
+    var done = function(){
+      var st = $('upd-status');
+      if(st) st.textContent = 'Команда скопирована — вставьте её в терминал: Ctrl+Shift+V, затем Enter.';
+    };
+    if(!sysCmdValue){ loadSysCmd(true); setTimeout(copySysCmd, 600); return; }
+    if(navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(sysCmdValue).then(done, done);
+    } else {
+      var ta = document.createElement('textarea');
+      ta.value = sysCmdValue; document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); } catch(e) {}
+      document.body.removeChild(ta); done();
+    }
+  }
   function fillNetwork(s){
     var net = s.network || {}, ws = s.wifi_settings || {}, ds = s.dhcp_settings || {};
     var svEl = $('sys-version'); if(svEl) svEl.textContent = s.version || '—';
     var ub = $('btn-check-update'); if(ub) ub.style.display = (s.mode === 'debian') ? '' : 'none';
     var ub2 = $('btn-do-update'); if(ub2 && s.mode !== 'debian') ub2.style.display = 'none';
     if(!updChecked && s.mode === 'debian') checkUpdate(false);
+    var scb = $('sys-cmd-block'); if(scb) scb.style.display = (s.mode === 'debian') ? '' : 'none';
+    if(s.mode === 'debian') loadSysCmd(false);
     function set(id, v){ var el = $(id); if(el) el.textContent = (v === undefined || v === null || v === '') ? '—' : v; }
     set('net-lan-ip', net.lan_ip); set('net-lan-iface', net.lan_iface); set('net-lan-mac', net.lan_mac); set('net-mtu', net.mtu);
     set('ws-ap-ssid', ws.ap_ssid); set('ws-ap-pass', ws.exists ? (ws.ap_password_set ? 'да' : 'нет') : '—');

@@ -1083,7 +1083,9 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
                        'saveSettings', 'loadSettings', '/api/settings',
                        'id="sys-version"', 'id="btn-check-update"', 'id="btn-do-update"',
                        'id="in-vpn-archive"', 'uploadVpnArchive', 'checkUpdate', 'doUpdate',
-                       '/api/vpn-archive', '/api/update-check', '/api/update'):
+                       '/api/vpn-archive', '/api/update-check', '/api/update',
+                       'id="sys-cmd"', 'id="sys-cmd-block"', 'copySysCmd', 'loadSysCmd',
+                       '/api/system-command'):
             self.assertIn(needle, html, needle)
 
     def test_desktop_installer_panel_admin_key(self):
@@ -1091,7 +1093,7 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("PCR_ADMIN_KEY", r.stdout)
         # Слепок полного конфига для панели: все функции из env — в env-файле.
-        for needle in ("AP_SSID='", "WIFI_COUNTRY='", "TIME_ZONE='",
+        for needle in ("AP_SSID='", "UPLINK_SSID='", "WIFI_COUNTRY='", "TIME_ZONE='",
                        "ENABLE_TAILSCALE='", "ENABLE_ZAPRET='",
                        "VPN_CLIENT_ENABLED='", "VPN_CLIENT_KILLSWITCH='",
                        "PCR_ENV_FILE=/etc/pc-router/pc-router.env",
@@ -1443,6 +1445,68 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
                 setattr(mod, k, v)
             mod.UPDATE_RESTART_DELAY = orig_delay
             mod._VERSION_CACHE[0] = None
+            if had_repo: _os.environ["PCR_REPO_DIR"] = old_repo
+            else: _os.environ.pop("PCR_REPO_DIR", None)
+
+    def test_system_update_command_generation(self):
+        import http.client, http.server, json as _json, os as _os, tempfile as _tf, threading as _th
+        mod = self._load_panel()
+        self.assertEqual(mod._shq("O'Brien $HOME"), "'O'\\''Brien $HOME'")
+        saved = {k: getattr(mod, k) for k in ("PCR_ENV_FILE", "HOSTAPD_CONF", "UPLINK_NM_FILE",
+                                              "ZAPRET_BIN", "VPN_CLIENT_CONF", "PCR_ADMIN_KEY")}
+        had_repo = "PCR_REPO_DIR" in _os.environ
+        old_repo = _os.environ.get("PCR_REPO_DIR")
+        try:
+            with _tf.TemporaryDirectory() as td_s:
+                td = Path(td_s)
+                (td / "pc-router.env").write_text(
+                    "LAN_IP='192.168.5.1'\nAP_SSID='MEGAVOLT1'\nUPLINK_SSID='MainNet'\n"
+                    "TIME_ZONE='Europe/Moscow'\nWIFI_COUNTRY='RU'\nENABLE_TAILSCALE='1'\n")
+                (td / "hostapd.conf").write_text("ssid=MEGAVOLT1\nwpa_passphrase=topsecret1\n")
+                (td / "nm.keyfile").write_text("[wifi-security]\npsk=mainpw12345\n")
+                (td / "nfqws").write_text("bin")
+                (td / "pcrvpn.conf").write_text("[Interface]\n")
+                mod.PCR_ENV_FILE = str(td / "pc-router.env")
+                mod.HOSTAPD_CONF = str(td / "hostapd.conf")
+                mod.UPLINK_NM_FILE = str(td / "nm.keyfile")
+                mod.ZAPRET_BIN = str(td / "nfqws")
+                mod.VPN_CLIENT_CONF = str(td / "pcrvpn.conf")
+                _os.environ["PCR_REPO_DIR"] = str(td / "repo")
+                r = mod.system_update_command()
+                cmd = r["command"]
+                self.assertIn("git pull --ff-only", cmd)
+                self.assertIn("AP_PASSWORD='topsecret1'", cmd)
+                self.assertIn("UPLINK_SSID='MainNet'", cmd)
+                self.assertIn("UPLINK_PASSWORD='mainpw12345'", cmd)
+                self.assertIn("TIME_ZONE='Europe/Moscow'", cmd)
+                self.assertIn("ENABLE_ZAPRET=1", cmd)
+                self.assertIn("VPN_CLIENT_CONF_FILE=", cmd)
+                self.assertTrue(cmd.endswith("./scripts/debian-desktop/install-router-desktop.sh"))
+                self.assertTrue(any("Пароли подставлены" in n for n in r["notes"]))
+                # Нет keyfile аплинка → честный плейсхолдер, а не тихая поломка
+                mod.UPLINK_NM_FILE = str(td / "missing.keyfile")
+                r2 = mod.system_update_command()
+                self.assertIn("UPLINK_PASSWORD='ваш-пароль'", r2["command"])
+                self.assertTrue(any("Замените" in n for n in r2["notes"]))
+                # HTTP-гейтинг
+                mod.PCR_ADMIN_KEY = "cmdkey123"
+                srv = http.server.HTTPServer(("127.0.0.1", 0), mod.Handler)
+                port = srv.server_address[1]
+                _th.Thread(target=srv.serve_forever, daemon=True).start()
+                try:
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    conn.request("GET", "/api/system-command")
+                    self.assertEqual(conn.getresponse().status, 401); conn.close()
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                    conn.request("GET", "/api/system-command", headers={"X-PCR-Admin": "cmdkey123"})
+                    resp = conn.getresponse(); body = _json.loads(resp.read().decode()); conn.close()
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("install-router-desktop.sh", body["command"])
+                finally:
+                    srv.shutdown(); srv.server_close()
+        finally:
+            for k, v in saved.items():
+                setattr(mod, k, v)
             if had_repo: _os.environ["PCR_REPO_DIR"] = old_repo
             else: _os.environ.pop("PCR_REPO_DIR", None)
 
