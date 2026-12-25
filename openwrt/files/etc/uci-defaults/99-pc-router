@@ -1,5 +1,9 @@
 #!/bin/sh
-# PC-router: первый запуск OpenWrt (выполняется один раз, затем удаляется системой).
+# PC-router: первый запуск OpenWrt. При sysupgrade с сохранением конфига скрипт
+# запускается снова (файлы приходят из нового образа), поэтому разделы, которые
+# применяются к устройству ПОЛЬЗОВАТЕЛЕМ многократно (пароли, fstab, диапазон
+# WiFi, включённые службы), выполняются только при самом первом запуске —
+# маркёр /etc/pc-router/.first-boot-done (сохраняется при обновлении).
 # Настраивает: пароль root, пользователя Samba, автоопределение Ethernet/диапазона
 # WiFi, fstab для внешних дисков. Статичные сетевые/WiFi конфиги уже в образе
 # (их генерирует tools/generate_config.py при сборке).
@@ -8,22 +12,26 @@ pcr_load_env
 pcr_load_secrets
 PCR_VERBOSE=1
 
-# --- 0. Права на секреты ------------------------------------------------------
+# --- 0. Права на секреты + маркёр первого запуска ----------------------------
 [ -f /etc/pc-router/secrets.env ] && chmod 600 /etc/pc-router/secrets.env 2>/dev/null || true
 mkdir -p /etc/pc-router/backup 2>/dev/null || true
+PCR_FIRST_BOOT=1
+[ -f /etc/pc-router/.first-boot-done ] && PCR_FIRST_BOOT=0
 
-# --- 1. Пароль root ------------------------------------------------------------
-if [ -n "${ROOT_PASSWORD:-}" ]; then
-    echo "root:${ROOT_PASSWORD}" | chpasswd 2>/dev/null || pcr_log "chpasswd недоступен — задайте пароль root в LuCI"
-    pcr_log "Пароль root установлен из secrets.env"
-else
-    pcr_log "ROOT_PASSWORD не задан: пароль root пуст до первого входа — обязательно задайте его!"
+# --- 1. Пароль root (только первый запуск: пароль потом меняет пользователь) --
+if [ "$PCR_FIRST_BOOT" = "1" ]; then
+    if [ -n "${ROOT_PASSWORD:-}" ]; then
+        echo "root:${ROOT_PASSWORD}" | chpasswd 2>/dev/null || pcr_log "chpasswd недоступен — задайте пароль root в LuCI"
+        pcr_log "Пароль root установлен из secrets.env"
+    else
+        pcr_log "ROOT_PASSWORD не задан: пароль root пуст до первого входа — обязательно задайте его!"
+    fi
 fi
 
 # --- 2. Пользователь хранилища и Samba ----------------------------------------
 pcr_ensure_storage_user
 pcr_ensure_dirs
-if pcr_is_enabled ENABLE_SAMBA && [ -n "${SAMBA_USER:-storage}" ] && [ -n "${SAMBA_PASSWORD:-}" ]; then
+if [ "$PCR_FIRST_BOOT" = "1" ] && pcr_is_enabled ENABLE_SAMBA && [ -n "${SAMBA_USER:-storage}" ] && [ -n "${SAMBA_PASSWORD:-}" ]; then
     if command -v smbpasswd >/dev/null 2>&1; then
         printf '%s\n%s\n' "$SAMBA_PASSWORD" "$SAMBA_PASSWORD" | smbpasswd -s -a "${SAMBA_USER:-storage}" >/dev/null 2>&1 \
             || pcr_log "smbpasswd: не удалось создать пользователя Samba (гостевой доступ по конфигу)"
@@ -73,7 +81,7 @@ fi
 ap_radio="${WIFI_RADIO_FOR_AP:-radio0}"
 ap_phy="phy${ap_radio#radio}"
 # radio1 может отсутствовать; проверяем только существующие phy.
-if [ -d "/sys/class/ieee80211/$ap_phy" ] && command -v iw >/dev/null 2>&1; then
+if [ "$PCR_FIRST_BOOT" = "1" ] && [ -d "/sys/class/ieee80211/$ap_phy" ] && command -v iw >/dev/null 2>&1; then
     if ! iw phy "$ap_phy" info 2>/dev/null | grep -q "5180 MHz"; then
         cur_band="$(uci -q get wireless.${ap_radio}.band || true)"
         if [ "$cur_band" = "5g" ]; then
@@ -170,28 +178,33 @@ gen_fstab() {
         pcr_log "fstab: внешние диски не найдены — хранилище работает на внутреннем fallback $PCR_FALLBACK_STORAGE"
     fi
 }
-gen_fstab
+# fstab перестраивается только на первом запуске: дальше пользовательские
+# монты в /etc/config/fstab не должны пропадать при обновлении прошивки.
+[ "$PCR_FIRST_BOOT" = "1" ] && gen_fstab || true
 
-# --- 6. Включить службы ---------------------------------------------------------
-[ -x /etc/init.d/dockerd ] && (pcr_is_enabled ENABLE_FILEBROWSER || pcr_is_enabled ENABLE_HOMEASSISTANT || pcr_is_enabled ENABLE_ZIGBEE2MQTT) \
-    && /etc/init.d/dockerd enable 2>/dev/null || true
-[ -x /etc/init.d/samba4 ] && pcr_is_enabled ENABLE_SAMBA && /etc/init.d/samba4 enable 2>/dev/null || true
-[ -x /etc/init.d/nfsd ] && pcr_is_enabled ENABLE_NFS && /etc/init.d/nfsd enable 2>/dev/null || true
-[ -x /etc/init.d/minidlna ] && pcr_is_enabled ENABLE_DLNA && /etc/init.d/minidlna enable 2>/dev/null || true
-[ -x /etc/init.d/avahi-daemon ] && pcr_is_enabled ENABLE_HOMEASSISTANT && /etc/init.d/avahi-daemon enable 2>/dev/null || true
-[ -x /etc/init.d/pc-router-storage ] && /etc/init.d/pc-router-storage enable 2>/dev/null || true
-[ -x /etc/init.d/pc-router-tune ] && /etc/init.d/pc-router-tune enable 2>/dev/null || true
-# Применить тюнинг сразу при первом запуске (служба повторит при каждой загрузке)
-pcr_is_enabled DISABLE_WIFI_POWERSAVE && pcr_apply_performance_tuning || true
-[ -x /etc/init.d/homeassistant ] && (pcr_is_enabled ENABLE_HOMEASSISTANT || pcr_is_enabled ENABLE_FILEBROWSER || pcr_is_enabled ENABLE_ZIGBEE2MQTT) \
-    && /etc/init.d/homeassistant enable 2>/dev/null || true
-[ -x /etc/init.d/ddns ] && pcr_is_enabled ENABLE_DDNS && /etc/init.d/ddns enable 2>/dev/null || true
-[ -x /etc/init.d/transmission-daemon ] && pcr_is_enabled ENABLE_TORRENT && /etc/init.d/transmission-daemon enable 2>/dev/null || true
-[ -x /etc/init.d/nlbwmon ] && pcr_is_enabled ENABLE_TRAFFIC_STATS && /etc/init.d/nlbwmon enable 2>/dev/null || true
-[ -x /etc/init.d/miniupnpd ] && pcr_is_enabled ENABLE_UPNP && /etc/init.d/miniupnpd enable 2>/dev/null || true
-[ -x /etc/init.d/pc-router-frpc ] && pcr_is_enabled ENABLE_RELAY && /etc/init.d/pc-router-frpc enable 2>/dev/null || true
-[ -x /etc/init.d/pc-router-cloudflared ] && pcr_is_enabled ENABLE_CLOUDFLARE && /etc/init.d/pc-router-cloudflared enable 2>/dev/null || true
-[ -x /etc/init.d/pc-router-tailscale ] && pcr_is_enabled ENABLE_TAILSCALE && /etc/init.d/pc-router-tailscale enable 2>/dev/null || true
+# --- 6. Включить службы (первый запуск; дальше включённость служб хранится в
+# /etc/rc.d и сохраняется при обновлении вместе с остальными настройками) -------
+if [ "$PCR_FIRST_BOOT" = "1" ]; then
+    [ -x /etc/init.d/dockerd ] && (pcr_is_enabled ENABLE_FILEBROWSER || pcr_is_enabled ENABLE_HOMEASSISTANT || pcr_is_enabled ENABLE_ZIGBEE2MQTT) \
+        && /etc/init.d/dockerd enable 2>/dev/null || true
+    [ -x /etc/init.d/samba4 ] && pcr_is_enabled ENABLE_SAMBA && /etc/init.d/samba4 enable 2>/dev/null || true
+    [ -x /etc/init.d/nfsd ] && pcr_is_enabled ENABLE_NFS && /etc/init.d/nfsd enable 2>/dev/null || true
+    [ -x /etc/init.d/minidlna ] && pcr_is_enabled ENABLE_DLNA && /etc/init.d/minidlna enable 2>/dev/null || true
+    [ -x /etc/init.d/avahi-daemon ] && pcr_is_enabled ENABLE_HOMEASSISTANT && /etc/init.d/avahi-daemon enable 2>/dev/null || true
+    [ -x /etc/init.d/pc-router-storage ] && /etc/init.d/pc-router-storage enable 2>/dev/null || true
+    [ -x /etc/init.d/pc-router-tune ] && /etc/init.d/pc-router-tune enable 2>/dev/null || true
+    # Применить тюнинг сразу при первом запуске (служба повторит при каждой загрузке)
+    pcr_is_enabled DISABLE_WIFI_POWERSAVE && pcr_apply_performance_tuning || true
+    [ -x /etc/init.d/homeassistant ] && (pcr_is_enabled ENABLE_HOMEASSISTANT || pcr_is_enabled ENABLE_FILEBROWSER || pcr_is_enabled ENABLE_ZIGBEE2MQTT) \
+        && /etc/init.d/homeassistant enable 2>/dev/null || true
+    [ -x /etc/init.d/ddns ] && pcr_is_enabled ENABLE_DDNS && /etc/init.d/ddns enable 2>/dev/null || true
+    [ -x /etc/init.d/transmission-daemon ] && pcr_is_enabled ENABLE_TORRENT && /etc/init.d/transmission-daemon enable 2>/dev/null || true
+    [ -x /etc/init.d/nlbwmon ] && pcr_is_enabled ENABLE_TRAFFIC_STATS && /etc/init.d/nlbwmon enable 2>/dev/null || true
+    [ -x /etc/init.d/miniupnpd ] && pcr_is_enabled ENABLE_UPNP && /etc/init.d/miniupnpd enable 2>/dev/null || true
+    [ -x /etc/init.d/pc-router-frpc ] && pcr_is_enabled ENABLE_RELAY && /etc/init.d/pc-router-frpc enable 2>/dev/null || true
+    [ -x /etc/init.d/pc-router-cloudflared ] && pcr_is_enabled ENABLE_CLOUDFLARE && /etc/init.d/pc-router-cloudflared enable 2>/dev/null || true
+    [ -x /etc/init.d/pc-router-tailscale ] && pcr_is_enabled ENABLE_TAILSCALE && /etc/init.d/pc-router-tailscale enable 2>/dev/null || true
+fi
 # WireGuard-сервер для внешнего доступа удалён (доступ извне — только Tailscale).
 # Миграция для устройств, обновившихся с сохранением конфига: если в UCI остался
 # старый интерфейс wg0 — удалить его и вычистить из firewall-зон.
@@ -224,8 +237,12 @@ if [ -n "$pcr_api_token" ] && [ -f /www/pc-router.html ] && ! grep -q '<meta nam
 fi
 # Тема Proton2025 ( файлы темы лежат в образе; регистрация — в её собственном
 # uci-defaults 30_luci-theme-proton2025, здесь только выбор её по умолчанию)
-uci -q set luci.main.mediaurlbase='/luci-static/proton2025' 2>/dev/null || true
-uci commit luci 2>/dev/null || true
+# Тему по умолчанию ставим только если пользователь свою ещё не выбрал
+if [ -z "$(uci -q get luci.main.mediaurlbase 2>/dev/null || true)" ]; then
+    uci -q set luci.main.mediaurlbase='/luci-static/proton2025' 2>/dev/null || true
+    uci commit luci 2>/dev/null || true
+fi
 
+touch /etc/pc-router/.first-boot-done 2>/dev/null || true
 pcr_log "PC-router: первый запуск завершён (режим=$PC_ROUTER_MODE, LAN=${LAN_IP:-?})"
 exit 0

@@ -1,0 +1,16 @@
+/etc/pc-router/
+/etc/config/
+/etc/firewall.pc-router
+/opt/pc-router/
+/etc/zapret/
+/etc/tailscale/
+/etc/cloudflared/
+/etc/frp/
+/etc/samba/
+/etc/rc.d/
+/etc/crontabs/
+/etc/dropbear/
+/etc/passwd
+/etc/shadow
+/etc/group
+/etc/hosts

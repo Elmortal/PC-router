@@ -1040,6 +1040,13 @@ local function apply_settings(st)
   if st.tailscale_enabled ~= nil then
     local cur = eff_settings().tailscale_enabled
     if (st.tailscale_enabled and not cur) or (not st.tailscale_enabled and cur) then
+      -- Выбор сохраняем в pc-router.env: eff_settings() и uci-defaults читают
+      -- ENABLE_TAILSCALE оттуда; без этого после обновления прошивки
+      -- включённость Tailscale сбрасывалась к значению сборки.
+      local tsval = st.tailscale_enabled and "1" or "0"
+      run("if grep -q '^ENABLE_TAILSCALE=' " .. sq(ENV_FILE)
+        .. "; then sed -i \"s/^ENABLE_TAILSCALE=.*/ENABLE_TAILSCALE='" .. tsval .. "'/\" " .. sq(ENV_FILE)
+        .. "; else printf \"ENABLE_TAILSCALE='%s'\\n\" '" .. tsval .. "' >> " .. sq(ENV_FILE) .. "; fi")
       local cmd = st.tailscale_enabled
         and "/etc/init.d/pc-router-tailscale enable 2>/dev/null; /etc/init.d/pc-router-tailscale start"
         or "/etc/init.d/pc-router-tailscale stop 2>/dev/null; /etc/init.d/pc-router-tailscale disable"
