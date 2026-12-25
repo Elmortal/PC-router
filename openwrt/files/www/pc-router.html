@@ -300,7 +300,7 @@
         <div class="rowline"><span class="lab">Пул: начало</span><span class="val"><input class="setin" id="in-pool-start" type="text"></span></div>
         <div class="rowline"><span class="lab">Пул: конец</span><span class="val"><input class="setin" id="in-pool-end" type="text"></span></div>
         <div class="rowline"><span class="lab">Время аренды</span><span class="val"><input class="setin" id="in-lease" type="text" placeholder="12h, 7d, infinite"></span></div>
-        <div class="rowline"><span class="lab">DNS для клиентов</span><span class="val"><input class="setin" id="in-dns" type="text" placeholder="1.1.1.1"></span></div>
+        <div class="rowline"><span class="lab">DNS-серверы (через запятую)</span><span class="val"><input class="setin" id="in-dns" type="text" placeholder="1.1.1.1, 8.8.8.8"></span></div>
         <div class="rowline"><span class="lab">IP роутера (LAN)</span><span class="val"><input class="setin" id="in-lan-ip" type="text"> <span class="small">(пул пересчитается в новой /24, если его не менять)</span></span></div>
         <h4 style="margin:14px 0 4px">Подключение к основной сети (аплинк WiFi)</h4>
         <div class="rowline"><span class="lab">SSID основной сети</span><span class="val"><input class="setin" id="in-uplink-ssid" type="text" maxlength="32"></span></div>
@@ -327,6 +327,32 @@
         <h4 style="margin:14px 0 4px">Система</h4>
         <div class="rowline"><span class="lab">Часовой пояс</span><span class="val"><input class="setin" id="in-timezone" type="text" list="tz-list" placeholder="Europe/Moscow"><datalist id="tz-list"><option value="Europe/Moscow"></option><option value="Europe/Amsterdam"></option><option value="Europe/Kyiv"></option><option value="Asia/Almaty"></option><option value="Asia/Tashkent"></option><option value="Asia/Baku"></option><option value="UTC"></option></datalist></span></div>
         <div class="rowline"><span class="lab">Имя хоста</span><span class="val"><input class="setin" id="in-hostname" type="text" placeholder="pc-router"></span></div>
+        <h4 style="margin:20px 0 4px">Продвинутые настройки сети</h4>
+        <div class="small">Уровень выше стандартного LuCI: резервации адресов, свои маршруты, проброс портов и блокировка устройств. Применяется сразу при сохранении.</div>
+        <h5 style="margin:14px 0 4px">Статические DHCP-аренды</h5>
+        <div class="rowline"><span class="lab">MAC устройства</span><span class="val"><input class="setin" id="in-dhcp-mac" placeholder="aa:bb:cc:dd:ee:ff"></span></div>
+        <div class="rowline"><span class="lab">IP адрес</span><span class="val"><input class="setin" id="in-dhcp-ip" placeholder="192.168.5.50"></span></div>
+        <div class="rowline"><span class="lab">Имя (необязательно)</span><span class="val"><input class="setin" id="in-dhcp-name" placeholder="tv"></span></div>
+        <div style="margin-top:6px"><button class="actbtn" onclick="advAddDhcpHost()">+ Добавить аренду</button></div>
+        <div id="lst-dhcp-hosts" style="margin-top:6px"></div>
+        <h5 style="margin:14px 0 4px">Статические маршруты</h5>
+        <div class="rowline"><span class="lab">Сеть (IP)</span><span class="val"><input class="setin" id="in-route-net" placeholder="192.168.7.0"></span></div>
+        <div class="rowline"><span class="lab">Префикс</span><span class="val"><input class="setin" id="in-route-prefix" type="number" min="0" max="32" style="min-width:80px" placeholder="24"></span></div>
+        <div class="rowline"><span class="lab">Шлюз</span><span class="val"><input class="setin" id="in-route-gw" placeholder="192.168.0.1"></span></div>
+        <div class="rowline"><span class="lab">Интерфейс (необязательно)</span><span class="val"><input class="setin" id="in-route-dev" placeholder="оставить пустым"></span></div>
+        <div style="margin-top:6px"><button class="actbtn" onclick="advAddRoute()">+ Добавить маршрут</button></div>
+        <div id="lst-routes" style="margin-top:6px"></div>
+        <h5 style="margin:14px 0 4px">Проброс портов (на устройство в LAN)</h5>
+        <div class="rowline"><span class="lab">Протокол</span><span class="val"><select class="setin" id="in-pf-proto"><option value="tcp">TCP</option><option value="udp">UDP</option><option value="both">TCP+UDP</option></select></span></div>
+        <div class="rowline"><span class="lab">Порт снаружи</span><span class="val"><input class="setin" id="in-pf-wan" type="number" min="1" max="65535" placeholder="8080"></span></div>
+        <div class="rowline"><span class="lab">Устройство (LAN IP)</span><span class="val"><input class="setin" id="in-pf-ip" placeholder="192.168.5.10"></span></div>
+        <div class="rowline"><span class="lab">Порт устройства</span><span class="val"><input class="setin" id="in-pf-lanport" type="number" min="1" max="65535" placeholder="80"></span></div>
+        <div style="margin-top:6px"><button class="actbtn" onclick="advAddPortfwd()">+ Добавить проброс</button></div>
+        <div id="lst-portfwds" style="margin-top:6px"></div>
+        <h5 style="margin:14px 0 4px">Заблокированные устройства (по MAC)</h5>
+        <div class="rowline"><span class="lab">MAC устройства</span><span class="val"><input class="setin" id="in-block-mac" placeholder="aa:bb:cc:dd:ee:ff"></span></div>
+        <div style="margin-top:6px"><button class="actbtn" onclick="advAddBlocked()">+ Заблокировать</button></div>
+        <div id="lst-blocked" style="margin-top:6px"></div>
         <div style="margin-top:14px"><button class="actbtn" id="btn-save-settings" onclick="saveSettings()">▸ Сохранить и применить всё</button></div>
         <div class="small" id="set-result" style="margin-top:8px;white-space:pre-line"></div>
         <div class="small" style="margin-top:10px">Правки файлов <code>/etc/hostapd/pc-router.conf</code> и <code>/etc/dnsmasq.d/pc-router.conf</code> применяются кнопками выше. Значения здесь — то, что реально лежит в конфигах.</div>
@@ -338,7 +364,7 @@
         <div class="card" style="height:100%">
           <h2>Устройства в сети</h2>
           <p class="cap">По DHCP-арендам и станциям точки доступа</p>
-          <table><thead><tr><th>Имя</th><th>IP</th><th>MAC</th></tr></thead><tbody id="clients-body"></tbody></table>
+          <table><thead><tr><th>Имя</th><th>IP</th><th>MAC</th><th></th></tr></thead><tbody id="clients-body"></tbody></table>
           <div class="small" id="clients-empty" style="display:none">Пока нет активных DHCP-устройств. Устройства появятся после подключения к WiFi PC-Router.</div>
         </div>
       </section>
@@ -405,6 +431,10 @@
             <button class="actbtn" onclick="loadSysCmd(true)">Собрать заново</button>
           </div>
           <div class="small" id="sys-cmd-notes" style="margin-top:6px;white-space:pre-line"></div>
+        </div>
+        <div id="sys-power-row" style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="actbtn" onclick="systemPower('reboot')">Перезагрузить роутер</button>
+          <button class="actbtn" onclick="systemPower('poweroff')">Выключить роутер</button>
         </div>
 
       </div>
@@ -490,6 +520,14 @@
       [c.hostname || '—', c.ip || '—', c.mac || '—'].forEach(function(v){
         var td = document.createElement('td'); td.textContent = v; tr.appendChild(td);
       });
+      var td4 = document.createElement('td');
+      if(c.mac){
+        var wb = document.createElement('button'); wb.className = 'actbtn'; wb.textContent = '⯈ WoL';
+        wb.title = 'Wake-on-LAN: разбудить это устройство';
+        wb.onclick = (function(mm){ return function(){ wolClient(mm); }; })(c.mac);
+        td4.appendChild(wb);
+      }
+      tr.appendChild(td4);
       body.appendChild(tr);
     });
   }
@@ -527,7 +565,7 @@
         var hw = $('in-ap-hwmode'); if(hw && s.ap_hw_mode) hw.value = s.ap_hw_mode;
         chk('in-ap-hidden', s.ap_hidden); chk('in-ap-wmm', s.ap_wmm);
         if(s.dhcp_range){ set('in-pool-start', s.dhcp_range.start); set('in-pool-end', s.dhcp_range.end); set('in-lease', s.dhcp_range.lease); }
-        set('in-dns', s.upstream_dns);
+        set('in-dns', (s.dns_servers && s.dns_servers.length) ? s.dns_servers.join(', ') : s.upstream_dns);
         set('in-lan-ip', s.lan_ip); lastLanIp = s.lan_ip || '';
         set('in-uplink-ssid', s.uplink_ssid);
         set('in-timezone', s.timezone); set('in-hostname', s.hostname);
@@ -539,6 +577,9 @@
         var up = $('in-uplink-password'); if(up) up.placeholder = s.uplink_password_set ? 'задан (пусто = не менять)' : 'пусто = не менять';
         var zn = $('set-zapret-note'); if(zn) zn.style.display = s.zapret_installed ? 'none' : '';
         var zb = $('in-zapret-queue'); if(zb) zb.disabled = !s.zapret_installed;
+        advDhcpHosts = s.dhcp_hosts || []; advRoutes = s.static_routes || [];
+        advPortfwds = s.port_forwards || []; advBlocked = s.blocked_macs || [];
+        advLoaded = true; advRender();
       })
       .catch(function(){});
   }
@@ -560,7 +601,8 @@
     if(val('in-pool-start')) stn.pool_start = val('in-pool-start');
     if(val('in-pool-end')) stn.pool_end = val('in-pool-end');
     if(val('in-lease')) stn.lease = val('in-lease');
-    if(val('in-dns')) stn.upstream_dns = val('in-dns');
+    if(val('in-dns')) stn.dns_servers = val('in-dns').split(/[,\s]+/).filter(Boolean);
+    if(advLoaded){ stn.dhcp_hosts = advDhcpHosts; stn.static_routes = advRoutes; stn.port_forwards = advPortfwds; stn.blocked_macs = advBlocked; }
     if(val('in-lan-ip') && val('in-lan-ip') !== lastLanIp) stn.lan_ip = val('in-lan-ip');
     if(val('in-uplink-ssid')) stn.uplink_ssid = val('in-uplink-ssid');
     if(val('in-uplink-password')) stn.uplink_password = val('in-uplink-password');
@@ -685,6 +727,79 @@
       document.body.removeChild(ta); done();
     }
   }
+  function wolClient(mac){
+    var key = adminKey(); if(!key){ alert('Нет ключа администратора панели.'); return; }
+    fetch('/api/network', {method:'POST', headers:{'Content-Type':'application/json','X-PCR-Admin':key}, body: JSON.stringify({action:'wol', mac: mac})})
+      .then(function(r){ return r.json(); })
+      .then(function(j){ if(!j.ok) alert('Wake-on-LAN не отправлен: ' + (j.error || j.output || '—')); })
+      .catch(function(e){ alert('Ошибка: ' + e); });
+  }
+  function containerRestart(name){
+    var key = adminKey(); if(!key){ alert('Нет ключа администратора панели.'); return; }
+    if(!confirm('Перезапустить контейнер ' + name + '?')) return;
+    fetch('/api/network', {method:'POST', headers:{'Content-Type':'application/json','X-PCR-Admin':key}, body: JSON.stringify({action:'container_restart', container: name})})
+      .then(function(r){ return r.json(); })
+      .then(function(j){ if(!j.ok) alert('Не перезапустился: ' + (j.error || j.output || '—')); refresh(); })
+      .catch(function(e){ alert('Ошибка: ' + e); });
+  }
+  function systemPower(what){
+    var key = adminKey(); if(!key){ alert('Нет ключа администратора панели.'); return; }
+    if(!confirm(what === 'reboot' ? 'Перезагрузить роутер сейчас?' : 'Выключить роутер сейчас?')) return;
+    fetch('/api/network', {method:'POST', headers:{'Content-Type':'application/json','X-PCR-Admin':key}, body: JSON.stringify({action: what})})
+      .then(function(r){ return r.json(); })
+      .then(function(j){ if(!j.ok) alert('Не выполнено: ' + (j.error || j.output || '—')); })
+      .catch(function(e){ alert('Ошибка: ' + e); });
+  }
+  var advLoaded = false;
+  var advDhcpHosts = [], advRoutes = [], advPortfwds = [], advBlocked = [];
+  function advRender(){
+    function rows(elId, arr, fmt){
+      var el = $(elId); if(!el) return;
+      while(el.firstChild) el.removeChild(el.firstChild);
+      arr.forEach(function(it, idx){
+        var d = document.createElement('div'); d.className = 'rowline';
+        var s1 = document.createElement('span'); s1.className = 'lab'; s1.textContent = fmt(it);
+        var s2 = document.createElement('span'); s2.className = 'val';
+        var b = document.createElement('button'); b.className = 'actbtn'; b.textContent = '✕ Удалить';
+        b.onclick = (function(i){ return function(){ arr.splice(i, 1); advRender(); settingsDirty = true; }; })(idx);
+        s2.appendChild(b); d.appendChild(s1); d.appendChild(s2); el.appendChild(d);
+      });
+      if(!arr.length){ var e = document.createElement('div'); e.className = 'small'; e.textContent = '(пусто)'; el.appendChild(e); }
+    }
+    rows('lst-dhcp-hosts', advDhcpHosts, function(h){ return h.mac + ' → ' + h.ip + (h.name ? ' (' + h.name + ')' : ''); });
+    rows('lst-routes', advRoutes, function(r){ return r.network + '/' + r.prefix + ' via ' + r.gateway + (r.device ? ' dev ' + r.device : ''); });
+    rows('lst-portfwds', advPortfwds, function(f){ return f.proto + ' ' + f.wan_port + ' → ' + f.lan_ip + ':' + f.lan_port; });
+    rows('lst-blocked', advBlocked, function(mm){ return mm; });
+  }
+  function advAddDhcpHost(){
+    var mac = $('in-dhcp-mac').value.trim().toLowerCase(), ip = $('in-dhcp-ip').value.trim(), nm = $('in-dhcp-name').value.trim();
+    if(!mac || !ip){ alert('Укажите MAC и IP резервации.'); return; }
+    advDhcpHosts.push({mac: mac, ip: ip, name: nm});
+    $('in-dhcp-mac').value = ''; $('in-dhcp-ip').value = ''; $('in-dhcp-name').value = '';
+    advRender(); settingsDirty = true;
+  }
+  function advAddRoute(){
+    var net = $('in-route-net').value.trim(), pref = parseInt($('in-route-prefix').value, 10),
+        gw = $('in-route-gw').value.trim(), dev = $('in-route-dev').value.trim();
+    if(!net || isNaN(pref) || !gw){ alert('Укажите сеть, префикс и шлюз маршрута.'); return; }
+    advRoutes.push({network: net, prefix: pref, gateway: gw, device: dev});
+    $('in-route-net').value = ''; $('in-route-prefix').value = ''; $('in-route-gw').value = ''; $('in-route-dev').value = '';
+    advRender(); settingsDirty = true;
+  }
+  function advAddPortfwd(){
+    var wan = parseInt($('in-pf-wan').value, 10), ip = $('in-pf-ip').value.trim(), lp = parseInt($('in-pf-lanport').value, 10);
+    if(isNaN(wan) || !ip || isNaN(lp)){ alert('Укажите порт снаружи, LAN IP устройства и его порт.'); return; }
+    advPortfwds.push({proto: $('in-pf-proto').value, wan_port: wan, lan_ip: ip, lan_port: lp});
+    $('in-pf-wan').value = ''; $('in-pf-ip').value = ''; $('in-pf-lanport').value = '';
+    advRender(); settingsDirty = true;
+  }
+  function advAddBlocked(){
+    var mac = $('in-block-mac').value.trim().toLowerCase();
+    if(!mac){ alert('Укажите MAC устройства.'); return; }
+    advBlocked.push(mac);
+    $('in-block-mac').value = '';
+    advRender(); settingsDirty = true;
+  }
   function fillNetwork(s){
     var net = s.network || {}, ws = s.wifi_settings || {}, ds = s.dhcp_settings || {};
     var svEl = $('sys-version'); if(svEl) svEl.textContent = s.version || '—';
@@ -692,6 +807,7 @@
     var ub2 = $('btn-do-update'); if(ub2 && s.mode !== 'debian') ub2.style.display = 'none';
     if(!updChecked && s.mode === 'debian') checkUpdate(false);
     var scb = $('sys-cmd-block'); if(scb) scb.style.display = (s.mode === 'debian') ? '' : 'none';
+    var spr = $('sys-power-row'); if(spr) spr.style.display = (s.mode === 'debian') ? '' : 'none';
     if(s.mode === 'debian') loadSysCmd(false);
     function set(id, v){ var el = $(id); if(el) el.textContent = (v === undefined || v === null || v === '') ? '—' : v; }
     set('net-lan-ip', net.lan_ip); set('net-lan-iface', net.lan_iface); set('net-lan-mac', net.lan_mac); set('net-mtu', net.mtu);
@@ -809,6 +925,14 @@
     tile(list, 'Home Assistant', haState, has('homeassistant') ? 'работает' : 'контейнер: ' + (containers.length ? 'нет в списке' : 'docker не виден'), 'http://'+host+':8123');
     tile(list, 'Файловый менеджер', has('filebrowser') ? 'ok' : 'unk', has('filebrowser') ? 'работает' : 'порт 8082', 'http://'+host+':8082');
     tile(list, 'Samba / сетевой диск', 'ok', BS + BS + host + BS + 'storage', null);
+    containers.forEach(function(cn){
+      var crow = document.createElement('div'); crow.className = 'tile';
+      var cnm = document.createElement('span'); cnm.className = 'nm'; cnm.textContent = cn;
+      var chint = document.createElement('span'); chint.className = 'hint'; chint.textContent = 'контейнер';
+      var cb = document.createElement('button'); cb.className = 'actbtn'; cb.textContent = 'Перезапустить';
+      cb.onclick = (function(nm){ return function(){ containerRestart(nm); }; })(cn);
+      crow.appendChild(cnm); crow.appendChild(chint); crow.appendChild(cb); list.appendChild(crow);
+    });
     if(svc.torrent) tile(list, 'Торренты (Transmission)', 'ok', 'только из LAN/VPN', 'http://'+host+':9091');
     if(svc.traffic_stats){
       var tt = svc.traffic_totals || null;

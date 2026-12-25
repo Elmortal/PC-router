@@ -1085,7 +1085,11 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
                        'id="in-vpn-archive"', 'uploadVpnArchive', 'checkUpdate', 'doUpdate',
                        '/api/vpn-archive', '/api/update-check', '/api/update',
                        'id="sys-cmd"', 'id="sys-cmd-block"', 'copySysCmd', 'loadSysCmd',
-                       '/api/system-command'):
+                       '/api/system-command',
+                       'id="lst-dhcp-hosts"', 'id="lst-routes"', 'id="lst-portfwds"',
+                       'id="lst-blocked"', 'id="in-pf-proto"', 'id="in-dhcp-mac"',
+                       'advAddDhcpHost', 'advAddPortfwd', 'advAddRoute', 'advAddBlocked',
+                       'wolClient', 'containerRestart', 'systemPower', 'id="sys-power-row"'):
             self.assertIn(needle, html, needle)
 
     def test_desktop_installer_panel_admin_key(self):
@@ -1513,7 +1517,8 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
     def test_readme_screenshots_and_zapret_guide(self):
         readme = (ROOT / "README.md").read_text()
         for img in ("docs/images/panel-overview.png", "docs/images/panel-network.png",
-                    "docs/images/panel-settings.png", "docs/images/panel-system.png"):
+                    "docs/images/panel-settings.png", "docs/images/panel-advanced.png",
+                    "docs/images/panel-system.png"):
             self.assertIn("(%s)" % img, readme, img)
             self.assertTrue((ROOT / img).is_file(), img)
         self.assertIn("Как выглядит веб-панель", readme)
@@ -1521,6 +1526,135 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         self.assertIn("Zapret: установка пошагово", desktop)
         self.assertIn("systemctl status pc-router-zapret", desktop)
         self.assertIn("ENABLE_ZAPRET=1", desktop)
+
+    def test_advanced_settings_apply(self):
+        import subprocess as _sp, tempfile as _tf
+        mod = self._load_panel()
+        err = mod.validate_settings
+        self.assertIn("dhcp_hosts", err({"dhcp_hosts": [
+            {"mac": "aa:bb:cc:dd:ee:ff", "ip": "192.168.5.50", "name": ""},
+            {"mac": "aa:bb:cc:dd:ee:ff", "ip": "192.168.5.51", "name": ""}]}))
+        self.assertIn("static_routes", err({"static_routes": [
+            {"network": "10.0.0.0", "prefix": 33, "gateway": "192.168.0.1", "device": ""}]}))
+        self.assertIn("port_forwards", err({"port_forwards": [
+            {"proto": "tcp", "wan_port": 0, "lan_ip": "192.168.5.10", "lan_port": 80}]}))
+        self.assertIn("blocked_macs", err({"blocked_macs": ["not-a-mac"]}))
+        self.assertIn("dns_servers", err({"dns_servers": ["1.1.1.1", "999.0.0.1"]}))
+        class _R:
+            returncode = 0; stdout = ""; stderr = ""
+        orig_run = _sp.run
+        calls = []
+        _sp.run = lambda cmd, **kw: (calls.append(list(cmd)), _R())[1]
+        saved = {k: getattr(mod, k) for k in ("DNSMASQ_CONF", "NFT_FILE", "PCR_ENV_FILE",
+                                              "ROUTES_FILE", "ROUTES_SCRIPT", "ROUTES_UNIT")}
+        try:
+            with _tf.TemporaryDirectory() as td_s:
+                td = Path(td_s)
+                (td / "dnsmasq.conf").write_text(
+                    "interface=wlanap0\ndhcp-range=192.168.5.100,192.168.5.200,255.255.255.0,24h\nserver=192.168.0.1\n")
+                (td / "pc-router.nft").write_text(
+                    'table ip pcrouter {\n chain postrouting { oifname "enx1" masquerade }\n'
+                    ' chain forward {\n  ct state established,related accept\n'
+                    '  iifname { "enp4s0", "wlanap0" } accept\n }\n}\n')
+                (td / "pc-router.env").write_text("LAN_IP='192.168.5.1'\n")
+                mod.DNSMASQ_CONF = str(td / "dnsmasq.conf")
+                mod.NFT_FILE = str(td / "pc-router.nft")
+                mod.PCR_ENV_FILE = str(td / "pc-router.env")
+                mod.ROUTES_FILE = str(td / "static-routes.txt")
+                mod.ROUTES_SCRIPT = str(td / "pc-router-routes.sh")
+                mod.ROUTES_UNIT = str(td / "pc-router-routes.service")
+                st = {"dns_servers": ["1.1.1.1", "9.9.9.9"],
+                      "dhcp_hosts": [{"mac": "aa:bb:cc:dd:ee:ff", "ip": "192.168.5.50", "name": "tv"}],
+                      "static_routes": [{"network": "192.168.7.0", "prefix": 24, "gateway": "192.168.0.1", "device": ""}],
+                      "port_forwards": [{"proto": "tcp", "wan_port": 8080, "lan_ip": "192.168.5.10", "lan_port": 80}],
+                      "blocked_macs": ["11:22:33:44:55:66"]}
+                self.assertEqual(mod.validate_settings(st), {})
+                res = mod.apply_settings(st)
+                for g in ("dhcp", "routes", "portfwd", "blocked"):
+                    self.assertTrue(res[g]["ok"], (g, res[g]))
+                d = (td / "dnsmasq.conf").read_text()
+                self.assertEqual(d.count("server="), 2)
+                self.assertIn("server=9.9.9.9", d)
+                self.assertIn("dhcp-host=aa:bb:cc:dd:ee:ff,192.168.5.50,tv", d)
+                self.assertIn("192.168.7.0/24 via 192.168.0.1", (td / "static-routes.txt").read_text())
+                self.assertTrue(Path(mod.ROUTES_UNIT).is_file())
+                self.assertIn("'#'*", Path(mod.ROUTES_SCRIPT).read_text())  # shell-фикс для #
+                nft = (td / "pc-router.nft").read_text()
+                self.assertIn("dnat to 192.168.5.10:80", nft)
+                self.assertIn("ether saddr 11:22:33:44:55:66 drop", nft)
+                es = mod.effective_settings()
+                self.assertEqual(es["dns_servers"], ["1.1.1.1", "9.9.9.9"])
+                self.assertEqual(es["dhcp_hosts"][0]["name"], "tv")
+                self.assertEqual(es["port_forwards"][0]["wan_port"], 8080)
+                self.assertEqual(es["blocked_macs"], ["11:22:33:44:55:66"])
+                self.assertEqual(es["static_routes"][0]["prefix"], 24)
+                # Повторное применение тех же списков — идемпотентно по файрволу
+                mod.apply_settings({"port_forwards": st["port_forwards"], "blocked_macs": st["blocked_macs"]})
+                nft2 = (td / "pc-router.nft").read_text()
+                self.assertEqual(nft2.count("dnat to"), 1)
+                self.assertEqual(nft2.count("ether saddr"), 1)
+        finally:
+            _sp.run = orig_run
+            for k, v in saved.items():
+                setattr(mod, k, v)
+
+    def test_wol_and_container_actions_http(self):
+        import http.client, http.server, json as _json, socket as _sock, subprocess as _sp, threading as _th
+        mod = self._load_panel()
+        sent = []
+        class FakeSock:
+            def setsockopt(self, *a): pass
+            def bind(self, addr): pass
+            def sendto(self, data, addr): sent.append((data, addr))
+            def close(self): pass
+        orig_key = mod.PCR_ADMIN_KEY
+        class _R:
+            returncode = 0; stdout = ""; stderr = ""
+        orig_run = _sp.run
+        calls = []
+        _sp.run = lambda cmd, **kw: (calls.append(list(cmd)), _R())[1]
+        orig_dc = mod.docker_containers
+        mod.docker_containers = lambda: ["homeassistant", "filebrowser"]
+        mod.PCR_ADMIN_KEY = "actkey123"
+        srv = http.server.HTTPServer(("127.0.0.1", 0), mod.Handler)
+        port = srv.server_address[1]
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        import types as _types
+        _shim = _types.SimpleNamespace(
+            socket=lambda *a, **kw: FakeSock(), AF_INET=_sock.AF_INET,
+            SOCK_DGRAM=_sock.SOCK_DGRAM, SOL_SOCKET=_sock.SOL_SOCKET,
+            SO_BROADCAST=_sock.SO_BROADCAST)
+        orig_mod_sock = mod.socket
+        mod.socket = _shim  # только панельный модуль, клиент ходит по-настоящему
+        def post(body, key=None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            headers = {"Content-Type": "application/json"}
+            if key: headers["X-PCR-Admin"] = key
+            conn.request("POST", "/api/network", body=_json.dumps(body), headers=headers)
+            r = conn.getresponse(); data = r.read().decode(); conn.close()
+            return r.status, data
+        try:
+            self.assertEqual(post({"action": "wol", "mac": "aa:bb:cc:dd:ee:ff"})[0], 401)
+            self.assertEqual(post({"action": "wol", "mac": "junk"}, key="actkey123")[0], 400)
+            code, out = post({"action": "wol", "mac": "aa:bb:cc:dd:ee:ff"}, key="actkey123")
+            self.assertEqual(code, 200)
+            self.assertTrue(_json.loads(out)["ok"])
+            self.assertEqual(len(sent), 1)
+            pkt = sent[0][0]
+            self.assertEqual(pkt[:6], b"\xff" * 6)
+            self.assertEqual(len(pkt), 102)
+            self.assertEqual(pkt[6:12], bytes.fromhex("aabbccddeeff"))
+            self.assertEqual(post({"action": "container_restart", "container": "rm_rf"}, key="actkey123")[0], 400)
+            code, out = post({"action": "container_restart", "container": "homeassistant"}, key="actkey123")
+            self.assertEqual(code, 200)
+            self.assertIn(["docker", "restart", "homeassistant"], calls)
+        finally:
+            try:
+                srv.shutdown(); srv.server_close()
+            finally:
+                _sp.run = orig_run
+                mod.socket = orig_mod_sock
+                mod.PCR_ADMIN_KEY, mod.docker_containers = orig_key, orig_dc
 
     def test_panel_lan_ip_env_preferred(self):
         mod = self._load_panel()
