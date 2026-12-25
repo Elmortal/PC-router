@@ -148,6 +148,12 @@
     .grid{grid-template-columns:1fr}
     .tile .nm{min-width:0}
   }
+.cfg-item{border:1px solid #d9e3ef;border-radius:12px;padding:12px;margin-top:12px;background:#fbfdfe}
+.cfg-item h5{margin:0 0 2px;font-size:14.5px}
+.cfg-path{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--mut)}
+.cfg-text{width:100%;box-sizing:border-box;min-height:150px;margin-top:8px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.5;border:1px solid #c9d6e6;border-radius:9px;padding:9px;background:#fff;color:#16283c;resize:vertical}
+.cfg-btns{margin-top:8px;display:flex;gap:8px;flex-wrap:wrap}
+.cfg-status{margin-top:6px;white-space:pre-line}
 .actbtn{cursor:pointer;background:rgba(59,130,246,.15);color:var(--txt);border:1px solid rgba(59,130,246,.45);border-radius:9px;padding:7px 14px;font-size:13px;font-weight:600}
 .actbtn:hover{background:rgba(59,130,246,.3)}
 .actbtn:disabled{opacity:.45;cursor:not-allowed}
@@ -356,6 +362,9 @@
         <div style="margin-top:14px"><button class="actbtn" id="btn-save-settings" onclick="saveSettings()">▸ Сохранить и применить всё</button></div>
         <div class="small" id="set-result" style="margin-top:8px;white-space:pre-line"></div>
         <div class="small" style="margin-top:10px">Правки файлов <code>/etc/hostapd/pc-router.conf</code> и <code>/etc/dnsmasq.d/pc-router.conf</code> применяются кнопками выше. Значения здесь — то, что реально лежит в конфигах.</div>
+        <h4 style="margin:22px 0 4px">Файлы конфигурации</h4>
+        <div class="small">Каждый файл конфига роутера — отдельным пунктом ниже: можно посмотреть его содержимое и поправить вручную. Перед сохранением предыдущая версия копируется рядом в <code>.bak-panel</code>. Секреты (пароли Wi-Fi, приватные ключи) показываются маской — при сохранении они восстанавливаются как есть. Кнопка «Сохранить и применить» дополнительно перезапускает связанную службу.</div>
+        <div id="cfg-files"></div>
       </div>
     </section>
 
@@ -579,7 +588,7 @@
         var zb = $('in-zapret-queue'); if(zb) zb.disabled = !s.zapret_installed;
         advDhcpHosts = s.dhcp_hosts || []; advRoutes = s.static_routes || [];
         advPortfwds = s.port_forwards || []; advBlocked = s.blocked_macs || [];
-        advLoaded = true; advRender();
+        advLoaded = true; advRender(); loadConfigFiles();
       })
       .catch(function(){});
   }
@@ -799,6 +808,65 @@
     advBlocked.push(mac);
     $('in-block-mac').value = '';
     advRender(); settingsDirty = true;
+  }
+  var cfgLoaded = false;
+  function loadConfigFiles(){
+    if(cfgLoaded || !adminKey()) return;
+    fetch('/api/config-files', {headers:{'X-PCR-Admin': adminKey()}})
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        if(!j.ok || !j.files){ return; }
+        cfgLoaded = true;
+        var box = $('cfg-files'); if(!box) return;
+        while(box.firstChild) box.removeChild(box.firstChild);
+        j.files.forEach(function(f){
+          var item = document.createElement('div');
+          item.className = 'cfg-item';
+          item.setAttribute('data-cfg-id', f.id);
+          var h = document.createElement('h5'); h.textContent = f.label; item.appendChild(h);
+          var pth = document.createElement('div'); pth.className = 'cfg-path';
+          var mt = f.mtime ? new Date(f.mtime * 1000).toLocaleString() : '—';
+          pth.textContent = f.path + ' • ' + (f.exists ? (f.size + ' байт, изменён: ' + mt) : 'файла пока нет');
+          item.appendChild(pth);
+          if(f.hint){ var hn = document.createElement('div'); hn.className = 'small'; hn.textContent = f.hint; item.appendChild(hn); }
+          var ta = document.createElement('textarea');
+          ta.className = 'cfg-text'; ta.spellcheck = false; ta.value = f.content || '';
+          item.appendChild(ta);
+          var btns = document.createElement('div'); btns.className = 'cfg-btns';
+          var b1 = document.createElement('button'); b1.className = 'actbtn'; b1.textContent = 'Сохранить';
+          b1.onclick = (function(id){ return function(){ cfgSave(id, false); }; })(f.id);
+          btns.appendChild(b1);
+          if(f.apply){
+            var b2 = document.createElement('button'); b2.className = 'actbtn'; b2.textContent = 'Сохранить и применить';
+            b2.onclick = (function(id){ return function(){ cfgSave(id, true); }; })(f.id);
+            btns.appendChild(b2);
+          }
+          item.appendChild(btns);
+          var st = document.createElement('div'); st.className = 'small cfg-status'; item.appendChild(st);
+          box.appendChild(item);
+        });
+      })
+      .catch(function(){});
+  }
+  function cfgSave(id, applyIt){
+    var key = adminKey(); if(!key){ alert('Нет ключа администратора панели.'); return; }
+    var item = document.querySelector('[data-cfg-id="' + id + '"]'); if(!item) return;
+    var ta = item.querySelector('textarea'), st = item.querySelector('.cfg-status');
+    if(!confirm('Сохранить этот файл' + (applyIt ? ' и применить (перезапуск службы)?' : '?') + '\nПредыдущая версия будет скопирована в .bak-panel.')) return;
+    fetch('/api/config-files/' + id, {method:'POST', headers:{'Content-Type':'application/json','X-PCR-Admin':key}, body: JSON.stringify({content: ta.value, apply: !!applyIt})})
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        if(j.ok){
+          var msg = 'Сохранено: ' + j.path;
+          if(j.backup) msg += '\nБэкап: ' + j.backup;
+          if(j.applied) msg += '\nПрименение: ' + (j.applied.ok ? 'OK' : 'ОШИБКА') + (j.applied.output ? '\n' + j.applied.output : '');
+          if(j.notes && j.notes.length) msg += '\n' + j.notes.join('\n');
+          st.textContent = msg;
+        } else {
+          st.textContent = 'Не сохранено: ' + (j.error || '—');
+        }
+      })
+      .catch(function(e){ st.textContent = 'Ошибка: ' + e; });
   }
   function fillNetwork(s){
     var net = s.network || {}, ws = s.wifi_settings || {}, ds = s.dhcp_settings || {};
