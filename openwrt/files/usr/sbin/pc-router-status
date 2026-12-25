@@ -263,7 +263,7 @@ print_json() {
                     ddns:{enabled:$ddns_enabled, domain:$ddns_domain},
                     guest:{enabled:$guest_enabled, ssid:$guest_ssid},
                     torrent:$torrent_enabled, dlna:$dlna_enabled, traffic_stats:$traffic_enabled, upnp:$upnp_enabled, traffic_totals:$traffic_totals,
-                    relay:{enabled:$relay_enabled, server:$relay_server, ha_remote_port:$relay_ha_port, panel_remote_port:$relay_panel_port}, cloudflare_tunnel:$cloudflare_enabled, tailscale:$tailscale_enabled},
+                    relay:{enabled:$relay_enabled, server:$relay_server, ha_remote_port:$relay_ha_port, panel_remote_port:$relay_panel_port}, cloudflare_tunnel:$cloudflare_enabled, tailscale:$tailscale_enabled, vpn_client:{enabled:false, up:false, iface:"pcrvpn"}},
           build:{openwrt:$bi_openwrt, git_commit:$bi_commit, date:$bi_date, tag:$bi_tag}}'
 }
 

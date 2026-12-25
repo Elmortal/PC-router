@@ -700,6 +700,8 @@ class TestDebianDesktopProfile(unittest.TestCase):
                        "UNMANAGED_LIST", "redact_secrets", "AP_PASSWORD длиной",
                        'ENABLE_TAILSCALE="${ENABLE_TAILSCALE:-1}"', "по умолчанию включён",
                        "ENABLE_ZAPRET", "queue to 200", "pc-router-zapret.service",
+                       "VPN_CLIENT_CONF_FILE", "pc-router-vpnclient.service",
+                       "wg-quick up pcrvpn", "VPN_CLIENT_KILLSWITCH",
                        "/opt/zapret/nfqws", "ZAPRET_ARGS", "--dpi-desync",
                        "systemd_escape", "cf_arch", "restart pc-router-panel.service",
                        "passwd -S"):
@@ -967,6 +969,45 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         self.assertEqual(r0.returncode, 0, r0.stdout + r0.stderr)
         self.assertNotIn("queue to 200", r0.stdout)
         self.assertNotIn("pc-router-zapret.service", r0.stdout)
+
+    def test_desktop_vpn_client_gateway_dry_run(self):
+        import tempfile as _tf
+        self.assertIn("VPN для всей сети", (ROOT / "openwrt/files/www/pc-router.html").read_text())
+        conf = (
+            "[Interface]\n"
+            "PrivateKey = FAKEPRIVATEKEYAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n"
+            "Address = 10.8.0.2/32\n"
+            "DNS = 1.1.1.1\n"
+            "PostUp = echo stripped\n\n"
+            "[Peer]\n"
+            "PublicKey = FAKEPUBLICKEYBBBBBBBBBBBBBBBBBBBBBBBBBBB=\n"
+            "Endpoint = vpn.provider.example:51820\n"
+            "AllowedIPs = 0.0.0.0/0, ::/0\n"
+        )
+        with _tf.TemporaryDirectory() as td:
+            cfg_path = Path(td) / "provider.conf"
+            cfg_path.write_text(conf)
+            r = run(["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"],
+                    env={"VPN_CLIENT_CONF_FILE": str(cfg_path)})
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("pc-router-vpnclient.service", r.stdout)
+            self.assertIn("wg-quick up pcrvpn", r.stdout)
+            self.assertIn('oifname "pcrvpn" masquerade', r.stdout)
+            self.assertIn('oifname "pcrvpn" accept', r.stdout)
+            self.assertIn("server=1.1.1.1", r.stdout)  # DNS клиентов — из конфига туннеля
+            r_bad = run(["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"],
+                        env={"VPN_CLIENT_CONF_FILE": str(Path(td) / "missing.conf")})
+            self.assertNotEqual(r_bad.returncode, 0)
+            self.assertIn("VPN_CLIENT_CONF_FILE", r_bad.stdout + r_bad.stderr)
+
+    def test_panel_vpn_client_info(self):
+        mod = self._load_panel()
+        info = mod.vpn_client_info()
+        self.assertEqual(info["iface"], "pcrvpn")
+        self.assertIsInstance(info["enabled"], bool)
+        self.assertIsInstance(info["up"], bool)
+        s = mod.build_status()
+        self.assertIn("vpn_client", s["services"])
 
     def test_panel_lan_ip_env_preferred(self):
         mod = self._load_panel()
