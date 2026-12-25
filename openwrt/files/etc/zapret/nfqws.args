@@ -1,0 +1,1 @@
+--filter-tcp=80 --dpi-desync=fake,split2 --dpi-desync-autottl=2 --dpi-desync-fooling=md5sig --filter-tcp=443 --dpi-desync=fake,multisplit --dpi-desync-split-seqovl=652 --dpi-desync-fooling=md5sig --dpi-desync-fake-tls-mod=none --filter-udp=443 --dpi-desync=fake --dpi-desync-repeats=6 --dpi-desync-fooling=md5sig --filter-udp=50000-50010 --dpi-desync=fake --dpi-desync-delay=2

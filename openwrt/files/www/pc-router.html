@@ -431,7 +431,7 @@
           <span class="small" id="upd-status"></span>
         </div>
         <div class="small" style="margin-top:6px">Веб-обновление берёт свежие файлы панели из git и перезапускает панель. Системные изменения (пакеты, файрвол, сервисы) после обновления применяются повторным запуском установщика.</div>
-        <div class="small" style="margin-top:10px" id="sys-update-note">Обновление с GitHub одной командой (SSH): <code>pc-router-update --system</code></div>
+        <div class="small" style="margin-top:10px" id="sys-update-note">Обновление с GitHub: кнопка выше или одной командой (SSH): <code>pc-router-update --system</code></div>
         <div id="sys-cmd-block" style="margin-top:14px">
           <div class="small" style="font-size:13px;color:var(--txt)">Готовая команда полного обновления системы — откройте терминал, вставьте целиком (Ctrl+Shift+V), ничего набирать руками:</div>
           <pre id="sys-cmd" style="white-space:pre-wrap;word-break:break-all;background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.25);border-radius:8px;padding:10px;font-size:12px;max-height:190px;overflow:auto">…</pre>
@@ -671,7 +671,7 @@
   function doUpdate(){
     var key = adminKey();
     if(!key){ alert('Нет ключа администратора панели.'); return; }
-    if(!confirm('Обновить панель из git и перезапустить её? Файлы панели будут заменены свежими из репозитория PC-router.')) return;
+    if(!confirm('Обновить систему до последнего релиза? На OpenWrt устройство перезагрузится после sysupgrade; на Debian обновятся файлы панели.')) return;
     var stEl = $('upd-status'); if(stEl) stEl.textContent = 'обновляю…';
     fetch(apiUrl('/api/update'), {method:'POST', headers:{'Content-Type':'application/json','X-PCR-Admin':key}, body: JSON.stringify({})})
       .then(function(r){ return r.json(); })

@@ -1861,6 +1861,9 @@ class TestOpenWrtPanelApiAndTheme(unittest.TestCase):
         first = (ROOT / "openwrt/files/etc/uci-defaults/99-pc-router").read_text()
         self.assertIn("api.token", first)
         self.assertIn("luci-static/proton2025", first)
+        self.assertIn("uhttpd-mod-ubus", build)
+        self.assertIn("ubus_prefix", first)
+        self.assertIn("ubus_socket", first)
         self.assertIn('name=\\"pcr-admin\\"', first)
         status = (ROOT / "openwrt/files/usr/sbin/pc-router-status").read_text()
         self.assertIn("panel_api:true", status)
@@ -2008,6 +2011,18 @@ class TestOpenWrtPanelApiAndTheme(unittest.TestCase):
                 name = f"cfg{i:02d}"
                 secs.append({"type": typ, "name": name, "opts": {}})
                 return name
+            def section(self, cfg, name, typ, values):
+                secs = self._load(cfg)
+                s = self._find(secs, name)
+                if s is not None:
+                    secs.remove(s)
+                opts = {}
+                if values is not None:
+                    opts = _json.loads(rt.globals()["__py_enc"](values))
+                secs.append({"type": typ, "name": name,
+                             "opts": {k: (list(v) if isinstance(v, list) else str(v))
+                                      for k, v in opts.items()}})
+                return name
             def add_list(self, cfg, sec, opt, val):
                 s = self._find(self._load(cfg), sec)
                 if s is None: return False
@@ -2054,6 +2069,12 @@ class TestOpenWrtPanelApiAndTheme(unittest.TestCase):
             _stub("reboot", "exit 0\n")
             _stub("poweroff", "exit 0\n")
             _stub("uci", "if grep -q BROKEN \"$2/$4\" 2>/dev/null; then echo 'uci: Parse error' >&2; exit 1; fi\nexit 0\n")
+            _stub("ifup", "exit 0\n")
+            _stub("ifdown", "exit 0\n")
+            _stub("nft", "exit 0\n")
+            _stub("pidof", "exit 1\n")
+            _stub("pc-router-update", "case \"$1\" in\n --check) echo 'Последний релиз: v9.9.9-test';;\n --system) echo sysupgrade-done;;\nesac\n")
+            (td / "nfqws").write_text("fake nfqws\n"); (td / "nfqws").chmod(0o755)
             _os.environ["PATH"] = str(stubbin) + ":" + _os.environ.get("PATH", "")
 
             rt = lupa.LuaRuntime()
@@ -2113,6 +2134,7 @@ package.loaded["luci.jsonc"] = {
   parse = function(s) return __py_parse(s) end,
   stringify = function(t) return enc(t) end,
 }
+__py_enc = enc
 package.loaded["luci.model.uci"] = { cursor = function() return __fake_cursor end }
 """)
             src = (ROOT / "openwrt/files/usr/libexec/pc-router/pc-router-api.lua").read_text()
@@ -2131,6 +2153,13 @@ package.loaded["luci.model.uci"] = { cursor = function() return __fake_cursor en
                 _os.environ["PCR_CFG_DIR"] = str(confdir)
                 _os.environ["PCR_ENV_FILE"] = str(env_file)
                 _os.environ["PCR_BUILD_INFO_FILE"] = str(build_info)
+                _os.environ["PCR_ZAPRET_BIN"] = str(td / "nfqws")
+                _os.environ["PCR_ZAPRET_ARGS_FILE"] = str(td / "nfqws.args")
+                _os.environ["PCR_ZAPRET_NFT"] = str(td / "pc-router-queue.nft")
+                _os.environ["PCR_WG_CLIENT_CONF"] = str(td / "wg-client.conf")
+                _os.environ["PCR_VPN_DIR"] = str(td / "vpn")
+                _os.environ["PCR_KILLSWITCH_NFT"] = str(td / "pcrvpn-killswitch.nft")
+                _os.environ["PCR_UPDATE_BIN"] = str(stubbin / "pc-router-update")
                 rt.execute(src)
                 out_text = "".join(captured)
                 head, _, payload = out_text.partition("\r\n\r\n")
@@ -2192,6 +2221,122 @@ package.loaded["luci.model.uci"] = { cursor = function() return __fake_cursor en
             code, j = api("POST", "/api/network",
                           {"action": "container_restart", "container": "evil"})
             self.assertEqual(code, 400)
+            # --- Zapret: аргументы + очередь (nfqws в образе есть) ---
+            code, j = api("POST", "/api/settings", {"settings": {
+                "zapret_args": "--dpi-desync=fake --filter-tcp=443",
+                "zapret_queue": True}})
+            self.assertEqual(code, 200, j)
+            self.assertTrue((td / "nfqws.args").read_text().startswith("--dpi-desync=fake"))
+            self.assertIn("queue to 200", (td / "pc-router-queue.nft").read_text())
+            code, j = api("GET", "/api/settings")
+            s = j["settings"]
+            self.assertTrue(s["zapret_installed"])
+            self.assertIn("--dpi-desync=fake", s["zapret_args"])
+            self.assertTrue(s["zapret_queue"])
+            code, j = api("POST", "/api/settings", {"settings": {"zapret_args": "x" * 9000}})
+            self.assertEqual(code, 400)
+            self.assertIn("zapret_args", j["errors"])
+            # --- Killswitch без VPN-клиента -> 400 ---
+            code, j = api("POST", "/api/settings", {"settings": {"killswitch": True}})
+            self.assertEqual(code, 400)
+            self.assertIn("killswitch", j["errors"])
+            # --- VPN: битый WG-конфиг -> 400 ---
+            code, j = api("POST", "/api/settings", {"settings": {"vpn_conf": "[Interface]\nPrivateKey = x\n"}})
+            self.assertEqual(code, 400)
+            self.assertIn("vpn_conf", j["errors"])
+            # --- VPN: валидный WG-конфиг -> UCI pcrvpn, PostUp вырезан, killswitch ---
+            wg = ("[Interface]\nPrivateKey = abcdefghij0123456789ABCDEFGHIJ0123456789abc=\n"
+                  "Address = 10.8.0.2/32\nDNS = 1.1.1.1\nPostUp = evil.sh\n\n"
+                  "[Peer]\nPublicKey = ZHk5v2K4xYz/abcDEF0123456789abcdefghijklmno=\n"
+                  "Endpoint = vpn.provider.example:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n")
+            code, j = api("POST", "/api/settings", {"settings": {
+                "vpn_conf": wg, "vpn_enabled": True, "killswitch": True}})
+            self.assertEqual(code, 200, j)
+            conf = (td / "wg-client.conf").read_text()
+            self.assertIn("PrivateKey", conf)
+            self.assertNotIn("PostUp", conf)
+            self.assertEqual(oct((td / "wg-client.conf").stat().st_mode)[-3:], "600")
+            net = (confdir / "network").read_text()
+            self.assertIn("pcrvpn", net)
+            self.assertIn("vpn.provider.example", net)
+            self.assertIn("wireguard_pcrvpn", net)
+            self.assertTrue((td / "pcrvpn-killswitch.nft").is_file())
+            self.assertIn("ifup pcrvpn", calls.read_text())
+            code, j = api("GET", "/api/settings")
+            self.assertTrue(j["settings"]["vpn_client"]["enabled"])
+            self.assertTrue(j["settings"]["vpn_killswitch"])
+            # --- VPN-архив провайдера: WG-конфиг + скрипт (не запускается) ---
+            import base64 as _b64, io as _io, tarfile as _tar
+            def _archive(files):
+                buf = _io.BytesIO()
+                with _tar.open(fileobj=buf, mode="w:gz", format=_tar.USTAR_FORMAT) as tf:
+                    for name, data, mode in files:
+                        info = _tar.TarInfo(name)
+                        info.size = len(data); info.mode = mode
+                        tf.addfile(info, _io.BytesIO(data))
+                return _b64.b64encode(buf.getvalue()).decode()
+            wg2 = wg.replace("vpn.provider.example", "archive.provider.example")
+            code, j = api("POST", "/api/vpn-archive", {"archive_b64": _archive([
+                ("provider/wg.conf", wg2.encode(), 0o644),
+                ("provider/install.sh", b"#!/bin/sh\necho hi\n", 0o755),
+                ("provider/README.txt", b"read me\n", 0o644),
+            ]), "archive_name": "provider.tar.gz"})
+            self.assertEqual(code, 200, j)
+            inst = j["report"]["installed"]
+            self.assertEqual(inst[0]["type"], "wireguard")
+            self.assertIn("install.sh", j["report"]["note_scripts"])
+            self.assertIn("archive.provider.example", (confdir / "network").read_text())
+            self.assertTrue((td / "vpn" / "current").read_text().startswith("wireguard"))
+            # --- VPN-архив: бинарник провайдера + args ---
+            code, j = api("POST", "/api/vpn-archive", {"archive_b64": _archive([
+                ("vpn-client", b"fake-binary-content", 0o755),
+                ("vpn-client.args", b"--token abc\n", 0o644),
+            ]), "archive_name": "client.tar.gz"})
+            self.assertEqual(code, 200, j)
+            self.assertEqual(j["report"]["installed"][0]["type"], "binary")
+            self.assertTrue((td / "vpn" / "current").read_text().startswith("binary"))
+            self.assertEqual((td / "vpn" / "vpn-client.args").read_text(), "--token abc\n")
+            # --- Архив без VPN-содержимого и битый base64 -> 400 ---
+            code, j = api("POST", "/api/vpn-archive", {"archive_b64": _archive([
+                ("README.txt", b"nothing here\n", 0o644)])})
+            self.assertEqual(code, 400)
+            self.assertIn("нет ни WireGuard", j["error"])
+            code, j = api("POST", "/api/vpn-archive", {"archive_b64": "!!!not-base64!!!"})
+            self.assertEqual(code, 400)
+            # --- Веб-обновление ---
+            code, j = api("GET", "/api/update-check")
+            self.assertEqual(code, 200, j)
+            self.assertEqual(j["current"], "v1.8.1-test")
+            self.assertEqual(j["latest"], "v9.9.9-test")
+            self.assertTrue(j["update_available"])
+            code, j = api("POST", "/api/update", {})
+            self.assertEqual(code, 200, j)
+            self.assertTrue(j["ok"], j)
+            self.assertEqual(j["from"], "v1.8.1-test")
+            self.assertEqual(j["to"], "v9.9.9-test")
+            code, j = api("GET", "/api/system-command")
+            self.assertEqual(code, 200, j)
+            self.assertEqual(j["command"], "pc-router-update --system")
+            self.assertIsInstance(j["notes"], list)
+
+    def test_openwrt_zapret_vpn_update_static(self):
+        build = (ROOT / "scripts/build-openwrt-image.sh").read_text()
+        self.assertIn("kmod-nfnetlink-queue", build)
+        self.assertIn("openvpn-openssl", build)
+        self.assertIn("nfqws", build)
+        self.assertIn("ZAPRET_VERSION", build)
+        wf = (ROOT / ".github/workflows/build-release.yml").read_text()
+        self.assertIn("libnetfilter-queue-dev", wf)
+        self.assertIn("ZAPRET_REQUIRED", wf)
+        for rel in ("etc/init.d/pc-router-zapret", "etc/init.d/pc-router-vpn",
+                    "etc/zapret/nfqws.args", "etc/zapret/pc-router-queue.nft"):
+            self.assertTrue((ROOT / "openwrt/files" / rel).is_file(), rel)
+        lua = (ROOT / "openwrt/files/usr/libexec/pc-router/pc-router-api.lua").read_text()
+        for needle in ("/api/vpn-archive", "/api/update-check", "pc-router-update",
+                       "queue to 200", "install_vpn_archive", "apply_wg_client"):
+            self.assertIn(needle, lua)
+        self.assertNotIn("Загрузка VPN-архива доступна в Debian-профиле", lua)
+        self.assertNotIn("(по SSH)", lua)
 
 
 if __name__ == "__main__":

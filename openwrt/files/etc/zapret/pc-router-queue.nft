@@ -1,0 +1,10 @@
+# PC-router Zapret: очередь 200 для трафика клиентов (как в Debian-профиле:
+# tcp 80/443/8080/8443 и udp 443/50000-50001 на интерфейсы клиентов).
+# Таблица отдельная от fw4 — правила ставит init-скрипт pc-router-zapret.
+table inet pcrzapret {
+	chain forward {
+		type filter hook forward priority -200; policy accept;
+		iifname { "br-lan", "wg0", "tailscale0" } tcp dport { 80, 443, 8080, 8443 } queue to 200
+		iifname { "br-lan", "wg0", "tailscale0" } udp dport { 443, 50000, 50001 } queue to 200
+	}
+}

@@ -79,6 +79,39 @@ mkdir -p "$OVERLAY_DIR"
 cp -a openwrt/files/. "$OVERLAY_DIR/"
 cp -a "$GEN_DIR"/. "$OVERLAY_DIR/"
 
+# Zapret (nfqws): статичный бинарник из исходников bol-van/zapret.
+# В tarball релизов готового бинарника нет (только в release-asset'ах), поэтому
+# собираем сами: gcc -static. Нужны хостовые либы: zlib1g-dev, libmnl-dev,
+# libnetfilter-queue-dev (в CI их ставит workflow; локально — при наличии).
+# Бинарник кладётся всегда; служба zapret по умолчанию выключена и включается
+# чекбоксом «трафик клиентов через nfqws» в панели. ZAPRET_REQUIRED=1 — упасть
+# при неудаче (ставит CI), иначе — громкое предупреждение и образ без zapret.
+ZAPRET_VERSION_PIN="${ZAPRET_VERSION:-v72.13}"
+zapret_bin="$OVERLAY_DIR/opt/zapret/nfqws"
+if [ ! -x "$zapret_bin" ]; then
+    zapret_cache="build/zapret-cache-$ZAPRET_VERSION_PIN"
+    mkdir -p "$zapret_cache" build/zapret-work "$OVERLAY_DIR/opt/zapret/lists"
+    rm -rf build/zapret-work/zapret-* 2>/dev/null || true
+    if [ -x "$zapret_cache/nfqws" ]; then
+        install -m 0755 "$zapret_cache/nfqws" "$zapret_bin"
+        [ -d "$zapret_cache/lists" ] && cp -a "$zapret_cache/lists/." "$OVERLAY_DIR/opt/zapret/lists/" 2>/dev/null || true
+        echo "zapret: взят кэш $zapret_cache/nfqws"
+    elif curl -fsSL -o build/zapret-work/src.tar.gz "https://codeload.github.com/bol-van/zapret/tar.gz/refs/tags/$ZAPRET_VERSION_PIN" \
+        && tar -xzf build/zapret-work/src.tar.gz -C build/zapret-work \
+        && (cd build/zapret-work/zapret-* && CFLAGS="-static" LDFLAGS="-static" DEBIAN_FRONTEND=noninteractive make -C nfq nfqws CC=gcc); then
+        src_dir="$(echo build/zapret-work/zapret-*)"
+        mkdir -p "$OVERLAY_DIR/opt/zapret"
+        install -m 0755 "$src_dir/nfq/nfqws" "$zapret_bin"
+        install -m 0755 "$src_dir/nfq/nfqws" "$zapret_cache/nfqws"
+        [ -d "$src_dir/lists" ] && cp -a "$src_dir/lists" "$zapret_cache/lists" && cp -a "$src_dir/lists/." "$OVERLAY_DIR/opt/zapret/lists/" 2>/dev/null || true
+        echo "zapret: nfqws ($ZAPRET_VERSION_PIN, static) собран и в образе"
+    else
+        echo "ВНИМАНИЕ: zapret (nfqws) не собран — в образе его не будет (нужны gcc, zlib1g-dev, libmnl-dev, libnetfilter-queue-dev и сеть до github.com)" >&2
+        [ "${ZAPRET_REQUIRED:-0}" = "1" ] && { echo "ZAPRET_REQUIRED=1: падаем, чтобы релиз не ушёл без zapret" >&2; exit 1; }
+    fi
+    rm -rf build/zapret-work
+fi
+
 # pc-router.env из генератора — источник правды по тогглам сервисов для сборки
 set -a; # shellcheck disable=SC1090
 . "$GEN_DIR/etc/pc-router/pc-router.env"; set +a
@@ -119,7 +152,7 @@ MUST_PACKAGES=(
 # kmod-virtio-net: в 24.10.6 для x86/64 такого пакета нет (Unknown package) —
 # virtio-драйверы в образе ядра x86/64 уже есть; на других версиях подтянется.
 OPTIONAL_PACKAGES=(
-    etherwake luci-app-wol
+    etherwake luci-app-wol kmod-nfnetlink-queue openvpn-openssl uhttpd-mod-ubus
     dockerd luci-app-dockerman docker-compose
     samba4-server luci-app-samba4
     avahi-daemon avahi-daemon-service-http avahi-utils
