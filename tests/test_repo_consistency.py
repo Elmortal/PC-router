@@ -1080,7 +1080,10 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
                        'id="in-ap-ssid"', 'id="in-ap-password"', 'id="in-ap-channel"',
                        'id="in-pool-start"', 'id="in-lan-ip"', 'id="in-uplink-ssid"',
                        'id="in-zapret-args"', 'id="in-vpn-conf"', 'id="btn-save-settings"',
-                       'saveSettings', 'loadSettings', '/api/settings'):
+                       'saveSettings', 'loadSettings', '/api/settings',
+                       'id="sys-version"', 'id="btn-check-update"', 'id="btn-do-update"',
+                       'id="in-vpn-archive"', 'uploadVpnArchive', 'checkUpdate', 'doUpdate',
+                       '/api/vpn-archive', '/api/update-check', '/api/update'):
             self.assertIn(needle, html, needle)
 
     def test_desktop_installer_panel_admin_key(self):
@@ -1091,7 +1094,9 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
         for needle in ("AP_SSID='", "WIFI_COUNTRY='", "TIME_ZONE='",
                        "ENABLE_TAILSCALE='", "ENABLE_ZAPRET='",
                        "VPN_CLIENT_ENABLED='", "VPN_CLIENT_KILLSWITCH='",
-                       "PCR_ENV_FILE=/etc/pc-router/pc-router.env"):
+                       "PCR_ENV_FILE=/etc/pc-router/pc-router.env",
+                       "PCR_REPO_DIR=", "PCR_VERSION_FILE=",
+                       "write /opt/pc-router/VERSION"):
             self.assertIn(needle, r.stdout, needle)
 
     def test_settings_validation_matrix(self):
@@ -1278,6 +1283,168 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
                 self.assertEqual(mod.read_env_file()["AP_SSID"], "Plain")
         finally:
             mod.PCR_ENV_FILE = orig
+
+    def test_vpn_archive_install_and_attacks(self):
+        import io as _io, os as _os, stat as _stat, subprocess as _sp, tarfile as _tf, tempfile as _tf2
+        mod = self._load_panel()
+        def make_tar(members):
+            buf = _io.BytesIO()
+            with _tf.open(fileobj=buf, mode="w:gz") as tf:
+                for name, data, mode, typ in members:
+                    ti = _tf.TarInfo(name); ti.size = len(data); ti.mode = mode
+                    if typ == "symlink":
+                        ti.type = _tf.SYMTYPE; ti.linkname = "/etc/passwd"; ti.size = 0
+                        tf.addfile(ti)
+                    else:
+                        tf.addfile(ti, _io.BytesIO(data))
+            return buf.getvalue()
+        wg = (b"[Interface]\nPrivateKey = K\nAddress = 10.8.0.2/32\nPostUp = echo BAD\n"
+              b"[Peer]\nPublicKey = P\nEndpoint = v.example:51820\nAllowedIPs = 0.0.0.0/0\n")
+        fakeelf = b"\x7fELF" + bytes(range(256)) * 4
+        # Атаки: traversal, абсолютный путь, симлинк, пустой архив
+        for members in ([("../evil.conf", wg, 0o644, "")], [("/abs/wg.conf", wg, 0o644, "")],
+                        [("link", b"", 0o777, "symlink")]):
+            with self.assertRaises(ValueError):
+                mod.inspect_vpn_archive(make_tar(members))
+        # Архив без полезного содержимого: inspect пуст, install отклоняет
+        with self.assertRaises(ValueError):
+            mod.install_vpn_archive(make_tar([("README.txt", b"hello", 0o644, "")]))
+        orig_run = _sp.run
+        class _R:
+            returncode = 0; stdout = ""; stderr = ""
+        calls = []
+        _sp.run = lambda cmd, **kw: (calls.append(list(cmd)), _R())[1]
+        saved = {k: getattr(mod, k) for k in ("VPN_CLIENT_CONF", "VPN_APP_DIR", "VPNAPP_UNIT", "PCR_ENV_FILE")}
+        try:
+            with _tf2.TemporaryDirectory() as td_s:
+                td = Path(td_s)
+                mod.VPN_CLIENT_CONF = str(td / "pcrvpn.conf")
+                mod.VPN_APP_DIR = str(td / "app")
+                mod.VPNAPP_UNIT = str(td / "vpnapp.service")
+                mod.PCR_ENV_FILE = str(td / "pc-router.env")
+                data = make_tar([("provider/wg.conf", wg, 0o644, ""),
+                                 ("provider/myvpn-cl", fakeelf, 0o755, ""),
+                                 ("provider/myvpn-cl.args", b"--token abc %s", 0o644, "")])
+                rep = mod.install_vpn_archive(data)
+                types = {x["type"] for x in rep["installed"]}
+                self.assertEqual(types, {"wireguard", "binary"})
+                conf = (td / "pcrvpn.conf").read_text()
+                self.assertNotIn("echo BAD", conf)
+                self.assertEqual(_stat.S_IMODE(_os.stat(td / "pcrvpn.conf").st_mode) & 0o077, 0)
+                self.assertEqual((td / "app" / "myvpn-cl").read_bytes(), fakeelf)  # байты не испорчены
+                unit = (td / "vpnapp.service").read_text()
+                self.assertIn("--token", unit)
+                self.assertIn("%%s", unit)  # % экранирован для systemd
+                self.assertIn(["systemctl", "restart", "pc-router-vpnapp.service"], calls)
+                # Только OpenVPN-конфиг с сертификатом
+                ovpn = b"client\ndev tun\nremote vpn.example 1194\n"
+                data2 = make_tar([("client.ovpn", ovpn, 0o644, ""), ("ca.crt", b"CERTDATA", 0o644, "")])
+                rep2 = mod.install_vpn_archive(data2)
+                self.assertEqual(rep2["installed"][0]["type"], "openvpn")
+                self.assertIn("client\ndev tun", (td / "app" / "client.ovpn").read_text())
+                self.assertEqual((td / "app" / "ca.crt").read_text(), "CERTDATA")
+                self.assertIn("--config", (td / "vpnapp.service").read_text())
+        finally:
+            _sp.run = orig_run
+            for k, v in saved.items():
+                setattr(mod, k, v)
+
+    def test_panel_update_check_http(self):
+        import http.client, http.server, json as _json, os as _os, threading as _th
+        mod = self._load_panel()
+        orig_key, orig_latest = mod.PCR_ADMIN_KEY, mod._latest_release_tag
+        had_ver = "PCR_VERSION" in _os.environ
+        old_ver = _os.environ.get("PCR_VERSION")
+        _os.environ["PCR_VERSION"] = "1.0.0"
+        mod._VERSION_CACHE[0] = None
+        mod._latest_release_tag = lambda: "v9.9.9-2026.01.01"
+        mod.PCR_ADMIN_KEY = "updkey123"
+        srv = http.server.HTTPServer(("127.0.0.1", 0), mod.Handler)
+        port = srv.server_address[1]
+        _th.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request("GET", "/api/update-check")
+            self.assertEqual(conn.getresponse().status, 401)
+            conn.close()
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            conn.request("GET", "/api/update-check", headers={"X-PCR-Admin": "updkey123"})
+            r = conn.getresponse(); body = _json.loads(r.read().decode()); conn.close()
+            self.assertEqual(r.status, 200)
+            self.assertEqual(body["current"], "1.0.0")
+            self.assertTrue(body["update_available"])
+        finally:
+            srv.shutdown(); srv.server_close()
+            mod.PCR_ADMIN_KEY, mod._latest_release_tag = orig_key, orig_latest
+            mod._VERSION_CACHE[0] = None
+            if had_ver: _os.environ["PCR_VERSION"] = old_ver
+            else: _os.environ.pop("PCR_VERSION", None)
+
+    def test_panel_self_update_integration(self):
+        import http.client, http.server, json as _json, os as _os, subprocess as _sp, tempfile as _tf2, threading as _th, time as _time
+        mod = self._load_panel()
+        env = dict(_os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+                   GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+        def git(cwd, *args):
+            _sp.run(["git", "-C", str(cwd)] + list(args), check=True, capture_output=True, text=True, env=env)
+        saved = {k: getattr(mod, k) for k in ("PANEL_DEST_DIR", "VPN_BIN_DEST", "COMMON_DEST", "PCR_ADMIN_KEY")}
+        had_repo = "PCR_REPO_DIR" in _os.environ
+        old_repo = _os.environ.get("PCR_REPO_DIR")
+        orig_delay = mod.UPDATE_RESTART_DELAY
+        mod._VERSION_CACHE[0] = None
+        try:
+            with _tf2.TemporaryDirectory() as td_s:
+                td = Path(td_s)
+                bare, work, repo = td / "origin.git", td / "work", td / "repo"
+                _sp.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True, env=env)
+                work.mkdir()
+                _sp.run(["git", "init", "-b", "main", str(work)], check=True, capture_output=True, env=env)
+                def put(rel, content):
+                    f = work / rel; f.parent.mkdir(parents=True, exist_ok=True); f.write_text(content)
+                put("scripts/debian-desktop/pc-router-panel.py", "# VERSION_ONE\n")
+                put("openwrt/files/www/pc-router.html", "HTML_ONE\n")
+                put("openwrt/files/usr/sbin/pc-router-vpn", "VPN_ONE\n")
+                put("openwrt/files/usr/libexec/pc-router/common.sh", "COMMON_ONE\n")
+                git(work, "add", "-A"); git(work, "commit", "-m", "one"); git(work, "tag", "v1.0.0")
+                git(work, "remote", "add", "origin", str(bare))
+                git(work, "push", "origin", "main"); git(work, "push", "origin", "v1.0.0")
+                _sp.run(["git", "clone", str(bare), str(repo)], check=True, capture_output=True, env=env)
+                put("scripts/debian-desktop/pc-router-panel.py", "# VERSION_TWO\n")
+                put("openwrt/files/www/pc-router.html", "HTML_TWO\n")
+                git(work, "add", "-A"); git(work, "commit", "-m", "two"); git(work, "push", "origin", "main")
+                dest = td / "dest"; dest.mkdir()
+                (dest / "pc-router-panel.py").write_text("# VERSION_ONE\n")
+                _os.environ["PCR_REPO_DIR"] = str(repo)
+                mod.PANEL_DEST_DIR = str(dest)
+                mod.VPN_BIN_DEST = str(td / "vpn-bin"); mod.COMMON_DEST = str(td / "common-dest")
+                mod.PCR_ADMIN_KEY = "updkey123"; mod.UPDATE_RESTART_DELAY = 0.05
+                mod._VERSION_CACHE[0] = None
+                srv = http.server.HTTPServer(("127.0.0.1", 0), mod.Handler)
+                port = srv.server_address[1]
+                _th.Thread(target=srv.serve_forever, daemon=True).start()
+                try:
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=60)
+                    conn.request("POST", "/api/update", body="{}")
+                    self.assertEqual(conn.getresponse().status, 401); conn.close()
+                    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+                    conn.request("POST", "/api/update", body="{}", headers={"X-PCR-Admin": "updkey123", "Content-Type": "application/json"})
+                    r = conn.getresponse(); body = _json.loads(r.read().decode()); conn.close()
+                    self.assertEqual(r.status, 200, body)
+                    self.assertTrue(body["ok"], body)
+                    self.assertIn("VERSION_TWO", (dest / "pc-router-panel.py").read_text())
+                    self.assertIn("HTML_TWO", (dest / "pc-router.html").read_text())
+                    self.assertTrue((td / "vpn-bin").is_file())
+                    self.assertTrue((dest / "VERSION").is_file())
+                    _time.sleep(0.5)  # отложенный рестарт панели (systemctl в песочнице тихо падает)
+                finally:
+                    srv.shutdown(); srv.server_close()
+        finally:
+            for k, v in saved.items():
+                setattr(mod, k, v)
+            mod.UPDATE_RESTART_DELAY = orig_delay
+            mod._VERSION_CACHE[0] = None
+            if had_repo: _os.environ["PCR_REPO_DIR"] = old_repo
+            else: _os.environ.pop("PCR_REPO_DIR", None)
 
     def test_panel_lan_ip_env_preferred(self):
         mod = self._load_panel()

@@ -700,6 +700,12 @@ log "[9/9] Панель (порт 80) и автозапуск киоска в KD
 run mkdir -p "$PANEL_DIR"
 run cp "$SCRIPT_DIR/pc-router-panel.py" "$PANEL_DIR/pc-router-panel.py"
 run cp "$ROOT_DIR/openwrt/files/www/pc-router.html" "$PANEL_DIR/pc-router.html"
+# Версия панели/repo — для кнопки «Обновить» в веб-морде (git describe; без git — dev).
+PCR_VERSION_VALUE="$(git -C "$ROOT_DIR" describe --tags --always 2>/dev/null | sed 's/^v//' || true)"
+[ -n "$PCR_VERSION_VALUE" ] || PCR_VERSION_VALUE="dev"
+write_file "$PANEL_DIR/VERSION" <<EOF
+$PCR_VERSION_VALUE
+EOF
 systemd_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\"/g; s/\$/\$\$/g'; }
 # Ключ администратора для кнопок панели (POST /api/*): генерируем один раз,
 # храним в том же 0600 env-файле; при повторных запусках не меняем, если уже есть.
@@ -730,6 +736,9 @@ Environment="AP_IFACE=$(systemd_escape "$AP_IFACE")"
 Environment="PC_ROUTER_PANEL_HTML=$(systemd_escape "$PANEL_DIR/pc-router.html")"
 Environment="PCR_ADMIN_KEY=$(systemd_escape "$PCR_ADMIN_KEY_VALUE")"
 Environment="PCR_ENV_FILE=/etc/pc-router/pc-router.env"
+Environment="PCR_REPO_DIR=$(systemd_escape "$ROOT_DIR")"
+Environment="PCR_VERSION=$(systemd_escape "$PCR_VERSION_VALUE")"
+Environment="PCR_VERSION_FILE=$PANEL_DIR/VERSION"
 ExecStart=/usr/bin/python3 $PANEL_DIR/pc-router-panel.py --host 0.0.0.0 --port 80
 Restart=always
 RestartSec=3

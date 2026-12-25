@@ -315,6 +315,14 @@
         <div class="rowline"><span class="lab">VPN-клиент включён</span><span class="val"><input id="in-vpn-enabled" type="checkbox"> туннель pcrvpn</span></div>
         <div class="rowline"><span class="lab">Kill-switch</span><span class="val"><input id="in-killswitch" type="checkbox"> без VPN интернет клиентам запрещён</span></div>
         <div style="margin-top:6px"><textarea class="setta" id="in-vpn-conf" rows="4" placeholder="Вставьте сюда WireGuard-конфиг провайдера целиком, чтобы заменить текущий (пусто = не менять). Ключ обратно не показывается."></textarea></div>
+        <div style="margin-top:10px">
+          <div class="small">Или установите VPN провайдера из его <b>.tar.gz архива для роутеров</b> (внутри WireGuard-конфиг, OpenVPN-конфиг или бинарник клиента):</div>
+          <div style="margin-top:6px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <input type="file" id="in-vpn-archive" accept=".tar.gz,.tgz,.tar,.gz" class="setin">
+            <button class="actbtn" id="btn-vpn-archive" onclick="uploadVpnArchive()">Установить VPN из архива</button>
+          </div>
+          <div class="small" id="vpn-archive-result" style="margin-top:6px;white-space:pre-line"></div>
+        </div>
         <div class="rowline"><span class="lab">Tailscale включён</span><span class="val"><input id="in-tailscale-enabled" type="checkbox"> доступ к роутеру извне</span></div>
         <h4 style="margin:14px 0 4px">Система</h4>
         <div class="rowline"><span class="lab">Часовой пояс</span><span class="val"><input class="setin" id="in-timezone" type="text" list="tz-list" placeholder="Europe/Moscow"><datalist id="tz-list"><option value="Europe/Moscow"></option><option value="Europe/Amsterdam"></option><option value="Europe/Kyiv"></option><option value="Asia/Almaty"></option><option value="Asia/Tashkent"></option><option value="Asia/Baku"></option><option value="UTC"></option></datalist></span></div>
@@ -381,6 +389,13 @@
           <a href="/cgi-bin/luci/admin/system/reboot" class="luci-link">Перезагрузка</a>
           <a href="/cgi-bin/luci/admin/system/flash" class="luci-link">Обновление ПО</a>
         </div>
+        <div class="rowline" style="margin-top:10px"><span class="lab">Версия панели</span><span class="val" id="sys-version">—</span></div>
+        <div style="margin-top:8px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <button class="actbtn" id="btn-check-update" onclick="checkUpdate(true)">Проверить обновление</button>
+          <button class="actbtn" id="btn-do-update" onclick="doUpdate()" style="display:none">Обновить панель</button>
+          <span class="small" id="upd-status"></span>
+        </div>
+        <div class="small" style="margin-top:6px">Веб-обновление берёт свежие файлы панели из git и перезапускает панель. Системные изменения (пакеты, файрвол, сервисы) после обновления применяются повторным запуском установщика.</div>
         <div class="small" style="margin-top:10px" id="sys-update-note">Обновление с GitHub одной командой (SSH): <code>pc-router-update --system</code></div>
       </div>
     </section>
@@ -568,8 +583,74 @@
       })
       .catch(function(e){ if(res) res.textContent = 'Ошибка запроса: ' + e; });
   }
+  var updChecked = false;
+  function checkUpdate(manual){
+    var stEl = $('upd-status');
+    var key = adminKey();
+    if(!key){ if(stEl && manual) stEl.textContent = 'нужен ключ администратора панели'; return; }
+    if(stEl) stEl.textContent = 'проверяю обновления…';
+    fetch('/api/update-check', {headers:{'X-PCR-Admin':key}})
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        updChecked = true;
+        var btn = $('btn-do-update');
+        if(!j.ok){ if(stEl) stEl.textContent = 'ошибка проверки: ' + (j.error || '—'); return; }
+        if(j.update_available){
+          if(stEl) stEl.textContent = 'доступна версия ' + j.latest + ' (сейчас ' + j.current + ')';
+          if(btn) btn.style.display = '';
+        } else {
+          if(stEl) stEl.textContent = 'у вас последняя версия: ' + (j.latest || j.current);
+          if(btn) btn.style.display = 'none';
+        }
+      })
+      .catch(function(e){ if(stEl) stEl.textContent = 'проверка недоступна: ' + e; });
+  }
+  function doUpdate(){
+    var key = adminKey();
+    if(!key){ alert('Нет ключа администратора панели.'); return; }
+    if(!confirm('Обновить панель из git и перезапустить её? Файлы панели будут заменены свежими из репозитория PC-router.')) return;
+    var stEl = $('upd-status'); if(stEl) stEl.textContent = 'обновляю…';
+    fetch('/api/update', {method:'POST', headers:{'Content-Type':'application/json','X-PCR-Admin':key}, body: JSON.stringify({})})
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        if(stEl) stEl.textContent = j.ok ? ('Обновлено: ' + j.from + ' → ' + j.to + '. Панель перезапустится через пару секунд — обновите страницу.') : ('Ошибка обновления: ' + (j.error || j.output || j.step || '—'));
+        if(j.ok){ var btn = $('btn-do-update'); if(btn) btn.style.display = 'none'; }
+      })
+      .catch(function(e){ if(stEl) stEl.textContent = 'ошибка: ' + e; });
+  }
+  function uploadVpnArchive(){
+    var key = adminKey();
+    var res = $('vpn-archive-result');
+    if(!key){ if(res) res.textContent = 'Нет ключа администратора панели.'; return; }
+    var inp = $('in-vpn-archive');
+    var f = inp && inp.files && inp.files[0];
+    if(!f){ if(res) res.textContent = 'Сначала выберите .tar.gz архив провайдера.'; return; }
+    if(f.size > 32 * 1024 * 1024){ if(res) res.textContent = 'Архив больше 32 МБ.'; return; }
+    if(res) res.textContent = 'Загружаю и устанавливаю из ' + f.name + '…';
+    var reader = new FileReader();
+    reader.onload = function(){
+      var b64 = String(reader.result).split(',', 2)[1] || '';
+      fetch('/api/vpn-archive', {method:'POST', headers:{'Content-Type':'application/json','X-PCR-Admin':key}, body: JSON.stringify({archive_b64: b64, archive_name: f.name})})
+        .then(function(r){ return r.json(); })
+        .then(function(j){
+          if(!j.ok){ if(res) res.textContent = 'Не установлено: ' + (j.error || '—'); return; }
+          var rep = j.report || {};
+          var lines = (rep.installed || []).map(function(x){ return (x.ok ? '✓ ' : '✗ ') + x.type + ': ' + x.file + (x.output ? ' — ' + x.output : ''); });
+          if(rep.note_scripts) lines.push(rep.note_scripts);
+          if(rep.note_units) lines.push(rep.note_units);
+          if(res) res.textContent = 'Готово:\n' + lines.join('\n');
+          refresh(); loadSettings();
+        })
+        .catch(function(e){ if(res) res.textContent = 'Ошибка загрузки: ' + e; });
+    };
+    reader.readAsDataURL(f);
+  }
   function fillNetwork(s){
     var net = s.network || {}, ws = s.wifi_settings || {}, ds = s.dhcp_settings || {};
+    var svEl = $('sys-version'); if(svEl) svEl.textContent = s.version || '—';
+    var ub = $('btn-check-update'); if(ub) ub.style.display = (s.mode === 'debian') ? '' : 'none';
+    var ub2 = $('btn-do-update'); if(ub2 && s.mode !== 'debian') ub2.style.display = 'none';
+    if(!updChecked && s.mode === 'debian') checkUpdate(false);
     function set(id, v){ var el = $(id); if(el) el.textContent = (v === undefined || v === null || v === '') ? '—' : v; }
     set('net-lan-ip', net.lan_ip); set('net-lan-iface', net.lan_iface); set('net-lan-mac', net.lan_mac); set('net-mtu', net.mtu);
     set('ws-ap-ssid', ws.ap_ssid); set('ws-ap-pass', ws.exists ? (ws.ap_password_set ? 'да' : 'нет') : '—');
