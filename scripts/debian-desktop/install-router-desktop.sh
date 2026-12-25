@@ -496,6 +496,16 @@ ENABLE_VPN='1'
 VPN_PORT='51820'
 VPN_SUBNET='10.66.0.0/24'
 ENABLE_DDNS='0'
+# Полный слепок конфигурации для веб-панели (раздел «Сеть» правит эти же файлы;
+# секреты — пароли WiFi/аплинка — сюда НЕ пишем, только факты наличия).
+AP_SSID='$AP_SSID'
+WIFI_COUNTRY='$WIFI_COUNTRY'
+TIME_ZONE='$TIME_ZONE'
+ENABLE_TAILSCALE='$ENABLE_TAILSCALE'
+TAILSCALE_HOSTNAME='$TAILSCALE_HOSTNAME'
+ENABLE_ZAPRET='$ENABLE_ZAPRET'
+VPN_CLIENT_ENABLED='$VPN_CLIENT_ENABLED'
+VPN_CLIENT_KILLSWITCH='$VPN_CLIENT_KILLSWITCH'
 EOF
 run /usr/local/sbin/pc-router-vpn init
 run systemctl enable wg-quick@wg0
@@ -719,6 +729,7 @@ Environment="STA_IFACE=$(systemd_escape "$STA_IFACE")"
 Environment="AP_IFACE=$(systemd_escape "$AP_IFACE")"
 Environment="PC_ROUTER_PANEL_HTML=$(systemd_escape "$PANEL_DIR/pc-router.html")"
 Environment="PCR_ADMIN_KEY=$(systemd_escape "$PCR_ADMIN_KEY_VALUE")"
+Environment="PCR_ENV_FILE=/etc/pc-router/pc-router.env"
 ExecStart=/usr/bin/python3 $PANEL_DIR/pc-router-panel.py --host 0.0.0.0 --port 80
 Restart=always
 RestartSec=3
