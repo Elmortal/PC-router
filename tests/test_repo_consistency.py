@@ -1510,6 +1510,18 @@ class TestDebianPanelTrafficAndTiles(unittest.TestCase):
             if had_repo: _os.environ["PCR_REPO_DIR"] = old_repo
             else: _os.environ.pop("PCR_REPO_DIR", None)
 
+    def test_readme_screenshots_and_zapret_guide(self):
+        readme = (ROOT / "README.md").read_text()
+        for img in ("docs/images/panel-overview.png", "docs/images/panel-network.png",
+                    "docs/images/panel-settings.png", "docs/images/panel-system.png"):
+            self.assertIn("(%s)" % img, readme, img)
+            self.assertTrue((ROOT / img).is_file(), img)
+        self.assertIn("Как выглядит веб-панель", readme)
+        desktop = (ROOT / "docs/DESKTOP.md").read_text()
+        self.assertIn("Zapret: установка пошагово", desktop)
+        self.assertIn("systemctl status pc-router-zapret", desktop)
+        self.assertIn("ENABLE_ZAPRET=1", desktop)
+
     def test_panel_lan_ip_env_preferred(self):
         mod = self._load_panel()
         old = os.environ.get("LAN_IP")
