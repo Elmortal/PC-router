@@ -787,6 +787,35 @@ class TestOpenWrtPanelApiAndTheme(unittest.TestCase):
         self.assertTrue((ROOT / "openwrt/files/usr/lib/cgi-bin/pc-router-api.cgi").is_file())
         self.assertTrue((ROOT / "openwrt/files/usr/libexec/pc-router/pc-router-api.lua").is_file())
 
+    def test_updates_preserve_settings_and_first_boot_guard(self):
+        """Настройки и включённые службы переживают sysupgrade и отключение питания:
+        keep-списки полные, uci-defaults не переприменяет значения сборки при
+        повторном запуске, pc-router-update не использует sysupgrade -n."""
+        keep_required = {
+            "/etc/pc-router/", "/etc/config/", "/etc/zapret/", "/etc/tailscale/",
+            "/etc/cloudflared/", "/etc/frp/", "/etc/samba/", "/etc/rc.d/",
+            "/etc/crontabs/", "/etc/dropbear/", "/etc/passwd", "/etc/shadow",
+        }
+        conf = (ROOT / "openwrt/files/etc/sysupgrade.conf").read_text()
+        conf_paths = {ln.strip() for ln in conf.splitlines()
+                      if ln.strip() and not ln.strip().startswith("#")}
+        self.assertTrue(keep_required <= conf_paths,
+                        f"sysupgrade.conf не хватает: {keep_required - conf_paths}")
+        keepd = ROOT / "openwrt/files/lib/upgrade/keep.d/pc-router"
+        self.assertTrue(keepd.is_file(), "нет keep.d/pc-router")
+        keepd_paths = {ln.strip() for ln in keepd.read_text().splitlines()
+                       if ln.strip() and not ln.strip().startswith("#")}
+        self.assertEqual(conf_paths, keepd_paths)
+        first = (ROOT / "openwrt/files/etc/uci-defaults/99-pc-router").read_text()
+        self.assertIn(".first-boot-done", first)
+        self.assertIn("PCR_FIRST_BOOT", first)
+        self.assertIn("touch /etc/pc-router/.first-boot-done", first)
+        # пароль root и перестройка fstab — только на первом запуске
+        self.assertIn('if [ "$PCR_FIRST_BOOT" = "1" ]', first)
+        upd = (ROOT / "openwrt/files/usr/sbin/pc-router-update").read_text()
+        self.assertNotIn("sysupgrade -n", upd)
+        self.assertIn('sysupgrade "$file"', upd)
+
     def test_openwrt_lua_api(self):
         try:
             import lupa
@@ -1155,6 +1184,15 @@ package.loaded["luci.model.uci"] = { cursor = function() return __fake_cursor en
             code, j = api("POST", "/api/settings", {"settings": {"killswitch": True}})
             self.assertEqual(code, 400)
             self.assertIn("killswitch", j["errors"])
+            # --- Tailscale: тоггл пишется в pc-router.env (переживает обновление) ---
+            code, j = api("POST", "/api/settings", {"settings": {"tailscale_enabled": False}})
+            self.assertEqual(code, 200, j)
+            self.assertIn("ENABLE_TAILSCALE='0'", env_file.read_text())
+            code, j = api("GET", "/api/settings")
+            self.assertFalse(j["settings"]["tailscale_enabled"])
+            code, j = api("POST", "/api/settings", {"settings": {"tailscale_enabled": True}})
+            self.assertEqual(code, 200, j)
+            self.assertIn("ENABLE_TAILSCALE='1'", env_file.read_text())
             # --- VPN: битый WG-конфиг -> 400 ---
             code, j = api("POST", "/api/settings", {"settings": {"vpn_conf": "[Interface]\nPrivateKey = x\n"}})
             self.assertEqual(code, 400)
