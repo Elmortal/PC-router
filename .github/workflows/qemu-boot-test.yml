@@ -49,6 +49,24 @@ jobs:
       - name: QEMU smoke test (boot, SSH, LuCI)
         run: ./scripts/qemu-test.sh --image "out/${{ inputs.asset }}" --timeout 600
 
+      # Логи шагов через API из песочницы не читаются (blob storage), а
+      # аннотации check-run отдаются обычным REST API — дублируем хвост
+      # serial/stdout логов аннотациями и в job summary.
+      - name: Publish QEMU logs as annotations + summary
+        if: failure()
+        run: |
+          set +e
+          tail -n 40 build/qemu-test/qemu-serial.log 2>/dev/null | tr -d '\r' | sed 's/%/%25/g; s/^/::error title=QEMU serial::/' || true
+          tail -n 20 build/qemu-test/qemu-stdout.log 2>/dev/null | tr -d '\r' | sed 's/%/%25/g; s/^/::error title=QEMU stdout::/' || true
+          {
+            echo '## QEMU serial log (tail)'
+            echo '```'
+            tail -n 80 build/qemu-test/qemu-serial.log 2>/dev/null
+            echo '--- qemu stdout/stderr (tail) ---'
+            tail -n 30 build/qemu-test/qemu-stdout.log 2>/dev/null
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY" || true
+
       - name: Upload QEMU serial log
         if: always()
         uses: actions/upload-artifact@v4

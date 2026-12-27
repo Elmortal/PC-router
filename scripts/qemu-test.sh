@@ -122,34 +122,54 @@ QEMU_PID=$!
 cleanup() { kill "$QEMU_PID" 2>/dev/null || true; wait "$QEMU_PID" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
-wait_port() {
-    # wait_port ПОРТ ТАЙМАУТ — python3 socket (нет зависимости от nc)
-    python3 - "$1" "$2" <<'PYEOF'
-import socket, sys, time
-port, timeout = int(sys.argv[1]), int(sys.argv[2])
+wait_ssh_banner() {
+    # wait_ssh_banner ПОРТ ТАЙМАУТ PID_QEMU — ждём именно SSH-баннер.
+    # Просто TCP-connect к hostfwd-порту НЕ годится: slirp открывает его сразу
+    # при старте QEMU, ещё до загрузки гостя, и connect проходит мгновенно.
+    # Баннер "SSH-..." приходит только когда sshd в госте реально работает.
+    python3 - "$1" "$2" "$3" <<'PYEOF'
+import os, socket, sys, time
+port, timeout, qemu_pid = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
 deadline = time.time() + timeout
 while time.time() < deadline:
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=2):
-            sys.exit(0)
+        os.kill(qemu_pid, 0)  # QEMU уже умер — ждать дальше бессмысленно
     except OSError:
-        time.sleep(2)
+        print("qemu exited prematurely", file=sys.stderr)
+        sys.exit(2)
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=3) as s:
+            s.settimeout(3)
+            if s.recv(64).startswith(b"SSH-"):
+                sys.exit(0)
+    except OSError:
+        pass
+    time.sleep(2)
 sys.exit(1)
 PYEOF
 }
 
 echo "Ожидание SSH (порт $SSH_PORT, до ${TIMEOUT}s)..."
-if ! wait_port "$SSH_PORT" "$TIMEOUT"; then
-    echo "ОШИБКА: SSH не поднялся за ${TIMEOUT}s. Последние строки serial-лога:" >&2
+if ! wait_ssh_banner "$SSH_PORT" "$TIMEOUT" "$QEMU_PID"; then
+    echo "ОШИБКА: SSH не поднялся за ${TIMEOUT}s (или завершился QEMU). Последние строки serial-лога:" >&2
     tail -n 60 "$SERIAL_LOG" >&2 2>/dev/null || true
+    echo "--- qemu stdout/stderr ---" >&2
+    tail -n 30 "$WORK_DIR/qemu-stdout.log" >&2 2>/dev/null || true
     exit 1
 fi
-echo "SSH порт отвечает."
+echo "SSH отвечает (баннер получен)."
 
 echo "Ожидание LuCI (http://127.0.0.1:$HTTP_PORT/)..."
 luci_ok=0
-deadline=$((SECONDS + 120))
+# 300s, а не 120s: под TCG первая загрузка образа с uci-defaults и стартом
+# служб может занимать заметно больше двух минут.
+deadline=$((SECONDS + 300))
 while [ "$SECONDS" -lt "$deadline" ]; do
+    if ! kill -0 "$QEMU_PID" 2>/dev/null; then
+        echo "ОШИБКА: QEMU завершился во время ожидания LuCI. stdout/stderr:" >&2
+        tail -n 30 "$WORK_DIR/qemu-stdout.log" >&2 2>/dev/null || true
+        exit 1
+    fi
     code="$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://127.0.0.1:$HTTP_PORT/" 2>/dev/null || echo 000)"
     case "$code" in 200|302|301) luci_ok=1; break ;; esac
     sleep 3
@@ -157,6 +177,8 @@ done
 if [ "$luci_ok" != "1" ]; then
     echo "ОШИБКА: LuCI не отвечает (последний HTTP-код: $code)" >&2
     tail -n 60 "$SERIAL_LOG" >&2 2>/dev/null || true
+    echo "--- qemu stdout/stderr ---" >&2
+    tail -n 30 "$WORK_DIR/qemu-stdout.log" >&2 2>/dev/null || true
     exit 1
 fi
 echo "LuCI отвечает (HTTP $code)."
