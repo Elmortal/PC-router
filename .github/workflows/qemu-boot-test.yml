@@ -1,0 +1,60 @@
+name: QEMU boot test
+
+# Ручной smoke-тест опубликованного релизного образа в QEMU: скачивает ассет
+# релиза, грузит его в эмуляторе и ждёт SSH+LuCI (scripts/qemu-test.sh).
+# Зачем: релизный образ на реальном ПК доходил до init и падал с panic при
+# живой записи через USB (dd вис, Etcher давал ошибку) — нужно было отличить
+# битую сборку образа от кривой записи загрузкой того же ассета в эмуляторе.
+# Для *-efi образов скрипт поднимает OVMF (пакет ovmf ниже), иначе SeaBIOS
+# EFI-загрузчик не запустит и тест будет врать про зависание.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релиза (напр. v1.11.0-2026.12.25)"
+        required: true
+        default: "v1.11.0-2026.12.25"
+      asset:
+        description: "Имя ассета образа в релизе"
+        required: true
+        default: "pc-router-openwrt-24.10.6-x86-64-generic-ext4-combined-efi.img.gz"
+
+permissions:
+  contents: read
+
+jobs:
+  qemu-boot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install QEMU + OVMF (UEFI for *-efi images)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 ovmf
+
+      - name: Download release image ${{ inputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          gh release download "${{ inputs.tag }}" \
+            --pattern "${{ inputs.asset }}" --dir out --clobber
+          ls -lh out/
+          sha256sum out/*
+
+      - name: QEMU smoke test (boot, SSH, LuCI)
+        run: ./scripts/qemu-test.sh --image "out/${{ inputs.asset }}" --timeout 600
+
+      - name: Upload QEMU serial log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qemu-serial-log
+          path: |
+            build/qemu-test/qemu-serial.log
+            build/qemu-test/qemu-stdout.log
+          if-no-files-found: ignore

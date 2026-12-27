@@ -73,6 +73,36 @@ esac
 
 ACCEL="tcg"
 [ -r /dev/kvm ] && [ -w /dev/kvm ] && ACCEL="kvm:tcg"
+
+# Для *-efi образов нужен UEFI-firmware (OVMF): SeaBIOS EFI-загрузчик не запустит.
+# Если OVMF на хосте нет, продолжаем по-старому и честно предупреждаем:
+# BIOS-образ так загрузится, а EFI-образ в SeaBIOS, скорее всего, зависнет.
+QEMU_EXTRA_ARGS=()
+case "$IMAGE" in
+    *efi*)
+        OVMF_CODE=""
+        for c in /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_CODE.fd \
+                 /usr/share/edk2-ovmf/x64/OVMF_CODE.fd /usr/share/qemu-ovmf-x64/OVMF_CODE.fd; do
+            if [ -e "$c" ]; then OVMF_CODE="$c"; break; fi
+        done
+        if [ -n "$OVMF_CODE" ]; then
+            OVMF_VARS_SRC="${OVMF_CODE/CODE/VARS}"
+            if [ -e "$OVMF_VARS_SRC" ]; then
+                cp "$OVMF_VARS_SRC" "$WORK_DIR/OVMF_VARS.fd"
+                QEMU_EXTRA_ARGS+=(
+                    -drive "if=pflash,format=raw,readonly=on,file=$OVMF_CODE"
+                    -drive "if=pflash,format=raw,file=$WORK_DIR/OVMF_VARS.fd"
+                )
+                echo "UEFI: OVMF $OVMF_CODE"
+            else
+                echo "WARN: для EFI-образа рядом с $OVMF_CODE не найден OVMF_VARS ($OVMF_VARS_SRC)"
+            fi
+        else
+            echo "WARN: образ EFI, но OVMF на хосте не найден (sudo apt install ovmf) — SeaBIOS EFI-загрузчик не запустит"
+        fi
+        ;;
+esac
+
 echo "Запуск QEMU: accel=$ACCEL mem=${MEMORY}MB cpus=$CPUS"
 echo "  ssh: -p $SSH_PORT | luci: http://127.0.0.1:$HTTP_PORT/ | HA: http://127.0.0.1:$HA_PORT/"
 echo "Лог serial-порта: $SERIAL_LOG"
@@ -81,6 +111,7 @@ echo "Лог serial-порта: $SERIAL_LOG"
 qemu-system-x86_64 \
     -machine q35,accel="$ACCEL" \
     -cpu max \
+    "${QEMU_EXTRA_ARGS[@]}" \
     -m "$MEMORY" -smp "$CPUS" \
     -drive "file=$DISK,format=raw,if=ide,snapshot=on" \
     -netdev "user,id=net0,hostfwd=tcp::${SSH_PORT}-:22,hostfwd=tcp::${HTTP_PORT}-:80,hostfwd=tcp::${HA_PORT}-:8123,hostfwd=tcp::${FB_PORT}-:8082" \
