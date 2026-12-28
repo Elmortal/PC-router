@@ -199,6 +199,8 @@ if ! mkfs.ext4 -F -d "$ROOTFS" -U "$ROOT_UUID" -L PCROUTER_ROOT "$WORK_DIR/root.
     exit 1
 fi
 ok "root.ext4 created"
+# Освобождаем место на раннере: rootfs больше не нужна (root.img уже записан).
+rm -rf "$ROOTFS"
 
 printf 'search --fs-uuid %s --set=root\nset prefix=($root)/boot/grub\nconfigfile $prefix/grub.cfg\n' "$ROOT_UUID" \
     > "$WORK_DIR/grub-early.cfg"
@@ -223,16 +225,27 @@ ok "EFI image created"
 
 # --- 7. GPT-диск -------------------------------------------------------------------
 truncate -s "$DISK_BYTES" "$WORK_DIR/disk.img"
-printf 'label: gpt\nunit: sectors\nstart=2048, size=%s, type=UEFI, name=EFI\nstart=%s, size=%s, type=Linux filesystem, name=PCROUTER_ROOT\n' \
-    "$EFI_SECTORS" "$ROOT_START" "$ROOT_SECTORS" | sfdisk "$WORK_DIR/disk.img"
+if ! printf 'label: gpt\nunit: sectors\nstart=2048, size=%s, type=UEFI, name=EFI\nstart=%s, size=%s, type=Linux filesystem, name=PCROUTER_ROOT\n' \
+    "$EFI_SECTORS" "$ROOT_START" "$ROOT_SECTORS" | sfdisk "$WORK_DIR/disk.img" >"$LOGDIR/sfdisk.log" 2>&1; then
+    tail -20 "$LOGDIR/sfdisk.log" || true
+    echo "sfdisk failed — см. $LOGDIR/sfdisk.log" >&2
+    exit 1
+fi
+ok "GPT table written"
 dd if="$WORK_DIR/efi.img" of="$WORK_DIR/disk.img" bs=512 seek=2048 conv=notrunc status=none
 dd if="$WORK_DIR/root.img" of="$WORK_DIR/disk.img" bs=512 seek="$ROOT_START" conv=notrunc status=none
+rm -f "$WORK_DIR/root.img" "$WORK_DIR/efi.img"
 ok "GPT disk assembled"
 
 # --- 8. Сжатие (+ split, если больше лимита ассета GitHub 2 GiB) -------------------
 echo "==> zstd -19 (несколько минут)..."
-zstd -19 -T0 -q -f "$WORK_DIR/disk.img" -o "$OUT_DIR/$IMG_NAME.zst"
-rm -f "$WORK_DIR/disk.img" "$WORK_DIR/root.img" "$WORK_DIR/efi.img"
+if ! zstd -19 -T0 -q -f "$WORK_DIR/disk.img" -o "$OUT_DIR/$IMG_NAME.zst" >"$LOGDIR/zstd.log" 2>&1; then
+    tail -20 "$LOGDIR/zstd.log" || true
+    echo "zstd failed — см. $LOGDIR/zstd.log" >&2
+    exit 1
+fi
+rm -f "$WORK_DIR/disk.img"
+ok "zstd compression done"
 IMG_SIZE="$(stat -c %s "$OUT_DIR/$IMG_NAME.zst")"
 if [ "$IMG_SIZE" -gt $((1950 * 1024 * 1024)) ]; then
     echo "Образ больше лимита ассета GitHub — режу на части по 1900M"
