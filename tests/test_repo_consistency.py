@@ -787,6 +787,13 @@ class TestOpenWrtPanelApiAndTheme(unittest.TestCase):
         first = (ROOT / "openwrt/files/etc/uci-defaults/99-pc-router").read_text()
         self.assertIn("api.token", first)
         self.assertIn("luci-static/proton2025", first)
+        # Фирменная панель в обоих образах (OpenWrt+Debian) — тёмная палитра Proton
+        panel = (ROOT / "openwrt/files/www/pc-router.html").read_text()
+        for needle in ("color-scheme:dark", "--bg:#0f1419", "--card:#161c26",
+                       "--accent:#5e9eff", "--txt:#f5f7fa"):
+            self.assertIn(needle, panel, needle)
+        self.assertNotIn("--card:#ffffff", panel)
+        self.assertNotIn("background:#f6faff", panel)
         # Регрессия: luci-base кладёт mediaurlbase=bootstrap, и проверка
         # «только если пусто» никогда не ставила Proton по умолчанию.
         self.assertIn("'/luci-static/bootstrap'", first)
