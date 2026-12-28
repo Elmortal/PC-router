@@ -141,23 +141,46 @@ fi
 # Intel AX211 (CNVi, iwlwifi-so-a0-gf-a0): в фиде 24.10 отдельного пакета прошивки НЕТ
 # (пакет ax210 ставит файлы ty-*, а AX211 нужен именно so-*), а ядро 6.6 требует
 # API 77..89. Без этих двух файлов у AX211 — «no suitable firmware found», нет ни
-# одного wlan и `iwinfo` пуст. Кладём файлы в overlay напрямую с kernel.org
-# (linux-firmware). Не fatal (как zapret без ZAPRET_REQUIRED): недоступность
-# kernel.org превращается в громкое предупреждение, а не в упавшую сборку.
+# одного wlan и `iwinfo` пуст. Кладём файлы в overlay из linux-firmware:
+# источник 1 — kernel.org (cgit plain), источник 2 — Debian pool
+# (firmware-iwlwifi .deb): с GitHub-раннеров kernel.org бывает недоступен.
+# В релизной сборке AX211_FIRMWARE_REQUIRED=1 — без прошивки сборка падает.
 mkdir -p "$OVERLAY_DIR/lib/firmware"
 ax211_ucode="$OVERLAY_DIR/lib/firmware/iwlwifi-so-a0-gf-a0-89.ucode"
 ax211_pnvm="$OVERLAY_DIR/lib/firmware/iwlwifi-so-a0-gf-a0.pnvm"
 if [ ! -s "$ax211_ucode" ] || [ ! -s "$ax211_pnvm" ]; then
+    ax211_ok=0
+    ax211_diag="kernel.org: curl failed"
     ax211_base="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain"
-    if curl -fsSL --retry 3 -o "$ax211_ucode" "$ax211_base/iwlwifi-so-a0-gf-a0-89.ucode" \
-       && curl -fsSL --retry 3 -o "$ax211_pnvm" "$ax211_base/iwlwifi-so-a0-gf-a0.pnvm" \
+    if curl -fsSL --retry 2 --connect-timeout 20 -o "$ax211_ucode" "$ax211_base/iwlwifi-so-a0-gf-a0-89.ucode" \
+       && curl -fsSL --retry 2 --connect-timeout 20 -o "$ax211_pnvm" "$ax211_base/iwlwifi-so-a0-gf-a0.pnvm" \
        && [ "$(stat -c %s "$ax211_ucode" 2>/dev/null || echo 0)" -gt 100000 ]; then
-        echo "AX211 прошивка (so-a0-gf-a0-89 + pnvm) положена в образ"
-        printf '::notice title=AX211::iwlwifi-so-a0-gf-a0-89.ucode + pnvm downloaded into overlay\n'
+        ax211_ok=1; ax211_diag="kernel.org"
+    fi
+    if [ "$ax211_ok" != "1" ]; then
+        rm -f "$ax211_ucode" "$ax211_pnvm"
+        for deb_pool in "https://deb.debian.org/debian/pool/non-free-f/f/firmware-nonfree" \
+                        "https://deb.debian.org/debian/pool/non-free/f/firmware-nonfree"; do
+            deb_name="$(curl -fsSL --retry 2 --connect-timeout 20 "$deb_pool/" 2>/dev/null | grep -oE 'firmware-iwlwifi_[0-9][^"]*_all\.deb' | sort -V | tail -1 || true)"
+            [ -n "$deb_name" ] || continue
+            if curl -fsSL --retry 2 --connect-timeout 20 -o /tmp/firmware-iwlwifi.deb "$deb_pool/$deb_name" \
+               && rm -rf /tmp/iwlwifi-deb && mkdir -p /tmp/iwlwifi-deb \
+               && dpkg-deb -x /tmp/firmware-iwlwifi.deb /tmp/iwlwifi-deb 2>/dev/null \
+               && cp "/tmp/iwlwifi-deb/lib/firmware/iwlwifi-so-a0-gf-a0-89.ucode" "$ax211_ucode" \
+               && cp "/tmp/iwlwifi-deb/lib/firmware/iwlwifi-so-a0-gf-a0.pnvm" "$ax211_pnvm" \
+               && [ "$(stat -c %s "$ax211_ucode" 2>/dev/null || echo 0)" -gt 100000 ]; then
+                ax211_ok=1; ax211_diag="debian pool $deb_name"; break
+            fi
+            ax211_diag="debian pool failed ($deb_pool/$deb_name)"
+        done
+    fi
+    if [ "$ax211_ok" = "1" ]; then
+        echo "AX211 прошивка (so-a0-gf-a0-89 + pnvm) положена в образ ($ax211_diag)"
+        printf '::notice title=AX211::firmware downloaded into overlay from %s\n' "$ax211_diag"
     else
         rm -f "$ax211_ucode" "$ax211_pnvm"
-        printf '::error title=AX211::AX211 firmware download FAILED (kernel.org unreachable?)\n'
-        echo "ВНИМАНИЕ: прошивка AX211 (iwlwifi-so-a0-gf-a0) не скачалась — в образе её не будет, WiFi у AX211 не заработает (нужен kernel.org)" >&2
+        printf '::error title=AX211::AX211 firmware download FAILED (%s)\n' "$ax211_diag"
+        echo "ВНИМАНИЕ: прошивка AX211 (iwlwifi-so-a0-gf-a0) не скачалась ни с kernel.org, ни из Debian pool — в образе её не будет, WiFi у AX211 не заработает" >&2
         [ "${AX211_FIRMWARE_REQUIRED:-0}" = "1" ] && { echo "AX211_FIRMWARE_REQUIRED=1: падаем, чтобы релиз не ушёл без AX211" >&2; exit 1; }
     fi
 fi

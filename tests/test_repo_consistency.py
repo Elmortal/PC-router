@@ -1365,6 +1365,8 @@ class TestAx211Firmware(unittest.TestCase):
         self.assertIn("iwlwifi-so-a0-gf-a0-89.ucode", build)
         self.assertIn("iwlwifi-so-a0-gf-a0.pnvm", build)
         self.assertIn("git.kernel.org", build)
+        self.assertIn("deb.debian.org", build)          # fallback: Debian pool
+        self.assertIn("firmware-iwlwifi", build)        # .deb, откуда берём файлы
         self.assertIn("AX211_FIRMWARE_REQUIRED", build)
         for pkg in ("iwlwifi-firmware-ax101", "iwlwifi-firmware-ax200",
                     "iwlwifi-firmware-ax201", "iwlwifi-firmware-ax210",
