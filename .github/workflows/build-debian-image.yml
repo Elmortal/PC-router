@@ -34,7 +34,7 @@ jobs:
       - name: Host dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq debootstrap mtools dosfstools grub2-common grub-efi-amd64-bin zstd util-linux gdisk
+          sudo apt-get install -y -qq debootstrap mtools dosfstools grub2-common grub-efi-amd64-bin grub-efi-amd64-signed shim-signed grub-pc-bin zstd util-linux gdisk
 
       - name: Build Debian image
         env:

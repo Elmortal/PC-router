@@ -667,7 +667,13 @@ fi
 # важнее, а Tailscale всегда можно поднять одной командой позже.
 if [ "$ENABLE_TAILSCALE" != "0" ]; then
     log "[8/9] Tailscale (по умолчанию включён): MagicDNS-имя $TAILSCALE_HOSTNAME"
-    if run sh -c 'curl -fsSL https://tailscale.com/install.sh | sh'; then
+    # В готовом образе Tailscale уже установлен при сборке (см.
+    # scripts/build-debian-image.sh) — не ходим в сеть и не ждём apt на
+    # первой загрузке. На голом Debian без tailscale ставим как раньше.
+    if command -v tailscale >/dev/null 2>&1; then
+        log "Tailscale уже установлен — пропускаю загрузку установщика"
+    fi
+    if command -v tailscale >/dev/null 2>&1 || run sh -c 'curl -fsSL https://tailscale.com/install.sh | sh'; then
         run systemctl enable --now tailscaled || log "ВНИМАНИЕ: tailscaled не запустился — см. journalctl -u tailscaled -n 20"
         if [ -n "$TAILSCALE_AUTHKEY" ]; then
             run mkdir -p /etc/tailscale
@@ -753,12 +759,16 @@ run systemctl restart pc-router-panel.service || log "ВНИМАНИЕ: пане
 
 USER_HOME="$(getent passwd "$DESKTOP_USER" 2>/dev/null | cut -d: -f6 || true)"
 [ -n "$USER_HOME" ] || USER_HOME="/home/$DESKTOP_USER"
+# Киоск-враппер ждёт панель (первый запуск настраивается в фоне) и читает
+# актуальный LAN_IP из env — автозапуск не зависит от того, успел ли
+# provisioner к моменту открытия сессии.
+run install -m 0755 "$SCRIPT_DIR/pc-router-kiosk.sh" /usr/local/bin/pc-router-kiosk.sh
 write_file "$USER_HOME/.config/autostart/pc-router-panel.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Name=PC-router panel
 Comment=Локальная панель роутера на весь экран (KDE-киоск)
-Exec=chromium --kiosk --noerrdialogs --disable-infobars http://$LAN_IP/pc-router.html
+Exec=/usr/local/bin/pc-router-kiosk.sh
 X-GNOME-Autostart-enabled=true
 EOF
 if [ "$DRY_RUN" != "1" ]; then

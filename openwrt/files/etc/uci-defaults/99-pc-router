@@ -242,8 +242,21 @@ if [ -n "$pcr_api_token" ] && [ -f /www/pc-router.html ] && ! grep -q '<meta nam
 fi
 # Тема Proton2025 ( файлы темы лежат в образе; регистрация — в её собственном
 # uci-defaults 30_luci-theme-proton2025, здесь только выбор её по умолчанию)
-# Тему по умолчанию ставим только если пользователь свою ещё не выбрал
-if [ -z "$(uci -q get luci.main.mediaurlbase 2>/dev/null || true)" ]; then
+# ВАЖНО: пакет luci-base при сборке образа кладёт в /etc/config/luci готовое
+# значение mediaurlbase='/luci-static/bootstrap' — старая проверка «только
+# если пусто» поэтому НИКОГДА не срабатывала и пользователь видел стоковый
+# bootstrap вместо Proton2025. Ставим Proton2025, если тема не выбрана,
+# выбрана стоковая bootstrap ИЛИ выбрана несуществующая (битая) тема.
+# Явной темы пользователя (другой установленной темы) не касаемся.
+pcr_luci_theme="$(uci -q get luci.main.mediaurlbase 2>/dev/null || true)"
+case "$pcr_luci_theme" in
+    ''|'/luci-static/bootstrap'|'/luci-static/resources/bootstrap')
+        pcr_theme_missing=1 ;;
+    *)
+        pcr_theme_missing=0
+        [ -d "/www$pcr_luci_theme" ] || pcr_theme_missing=1 ;;
+esac
+if [ "$pcr_theme_missing" = "1" ] && [ -d /www/luci-static/proton2025 ]; then
     uci -q set luci.main.mediaurlbase='/luci-static/proton2025' 2>/dev/null || true
     uci commit luci 2>/dev/null || true
 fi
