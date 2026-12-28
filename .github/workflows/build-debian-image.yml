@@ -48,7 +48,7 @@ jobs:
           for f in build/debian-image/logs/*.log; do
             [ -f "$f" ] || continue
             ann "--- $(basename "$f") (tail) ---"
-            tail -c 1800 "$f" | tr '\n' ' ' | while IFS= read -r line; do ann "$line"; done || true
+            ann "$(tail -c 1800 "$f" | tr '\n' ' ')"
           done
           ls -la build/debian-image/ out/ 2>/dev/null | head -30 || true
 
