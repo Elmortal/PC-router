@@ -186,7 +186,7 @@ trap - EXIT
 ok "fstab/grub.cfg written (kernel=$KERNEL_NAME)"
 
 # --- 6. Файловые образы разделов -------------------------------------------------
-DISK_BYTES="$(numfmt --from=iec --to-bytes "$DISK_SIZE")"
+DISK_BYTES="$(numfmt --from=iec "$DISK_SIZE")"
 ROOT_BYTES=$((DISK_BYTES - EFI_BYTES - 1048576))
 EFI_SECTORS=$((EFI_BYTES / 512))
 ROOT_START=$((2048 + EFI_SECTORS))
