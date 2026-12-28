@@ -180,14 +180,15 @@ if [ ! -s "$ax211_ucode" ] || [ ! -s "$ax211_pnvm" ]; then
                 continue
             fi
             # Драйвер пробует API от старшей к младшей (77..89): годится любая so-a0-gf-a0-*.ucode, берём самую старшую.
-            ucode_src="$(ls /tmp/iwlwifi-deb/lib/firmware/iwlwifi-so-a0-gf-a0-*.ucode 2>/dev/null | sort -V | tail -1 || true)"
-            pnvm_src="/tmp/iwlwifi-deb/lib/firmware/iwlwifi-so-a0-gf-a0.pnvm"
-            so_listing="$(ls /tmp/iwlwifi-deb/lib/firmware/ 2>/dev/null | grep -E '^iwlwifi-so-a0' | head -c 300 | tr '\n' ' ' || true)"
+            # Ищем find'ом по всему дереву: trixie кладёт прошивку в /usr/lib/firmware, bookworm — в /lib/firmware.
+            ucode_src="$(find /tmp/iwlwifi-deb -name 'iwlwifi-so-a0-gf-a0-*.ucode' 2>/dev/null | sort -V | tail -1 || true)"
+            pnvm_src="$(find /tmp/iwlwifi-deb -name 'iwlwifi-so-a0-gf-a0.pnvm' 2>/dev/null | head -1 || true)"
+            so_listing="$(find /tmp/iwlwifi-deb -name 'iwlwifi-so-a0*' 2>/dev/null | head -c 300 | tr '\n' ' ' || true)"
             if [ -z "$ucode_src" ]; then
                 ax211_diag="${ax211_diag:+$ax211_diag; }debian no so-a0-gf-a0 ucode in $deb_path (size=$deb_size); in package: $so_listing"
                 continue
             fi
-            if [ ! -e "$pnvm_src" ]; then
+            if [ -z "$pnvm_src" ] || [ ! -e "$pnvm_src" ]; then
                 ax211_diag="${ax211_diag:+$ax211_diag; }debian no pnvm in $deb_path; in package: $so_listing"
                 continue
             fi
