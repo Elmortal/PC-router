@@ -1441,6 +1441,9 @@ class TestDebianImage(unittest.TestCase):
                    "firmware-brcm80211", "firmware-linux-nonfree",
                    "firmware-intel-graphics", "intel-microcode", "amd64-microcode"):
             self.assertIn(fw, build, fw)
+        # intel-microcode требует preseed лицензии, иначе postinst падает в chroot
+        self.assertIn("intel-microcode/license select true", build)
+        self.assertIn("firmware+microcode OK", build)
         # Загрузка BIOS + UEFI/Secure Boot
         for needle in ("EF02", "i386-pc", "bios_grub", "BIOS_BOOT",
                        "shimx64.efi.signed", "grubx64.efi.signed", "shim-signed"):

@@ -139,14 +139,21 @@ apt-get install -y --no-install-recommends \
     firmware-iwlwifi \
     openssh-server sudo locales
 echo "customize-phase: apt firmware+microcode (универсальные)"
+# intel-microcode без preseed лицензии падает в postinst даже в
+# noninteractive (debconf-вопрос «принимаете ли лицензию») — это роняло
+# совместную apt-транзакцию v1.13 с первого раза. Принимаем заранее.
+printf 'intel-microcode intel-microcode/license select true\n' | debconf-set-selections || true
 # Отдельная транзакция: сбой одного postinst/пакета из универсального набора
 # не должен ронять всю сборку образа (базовый набор выше уже встал).
-if ! apt-get install -y --no-install-recommends \
+if apt-get install -y --no-install-recommends \
     firmware-realtek firmware-atheros firmware-mediatek \
     firmware-brcm80211 firmware-libertas firmware-zd1211 firmware-carl9170 \
     firmware-ipw2x00 firmware-misc-nonfree firmware-linux-nonfree \
     firmware-amd-graphics firmware-intel-graphics firmware-intel-misc \
     intel-microcode amd64-microcode; then
+    echo "customize-phase: firmware+microcode OK"
+else
+    echo "customize-phase: firmware+microcode FAILED"
     echo "ВНИМАНИЕ: универсальные прошивки/микрокоды не встали полностью — пробую починить зависимости" >&2
     apt-get install -f -y || true
 fi
@@ -159,7 +166,9 @@ echo "customize-phase: tailscale"
 # установщик профиля повторит установку сам, если появится сеть.
 if curl -fsSL https://tailscale.com/install.sh | sh >/tmp/tailscale-install.log 2>&1; then
     systemctl enable tailscaled >/dev/null 2>&1 || true
+    echo "customize-phase: tailscale OK"
 else
+    echo "customize-phase: tailscale FAILED"
     echo "ВНИМАНИЕ: установка Tailscale в образ не удалась (см. /tmp/tailscale-install.log) — повторит установщик профиля" >&2
 fi
 # Локали: русская (интерфейс пользователя образа) + английская
@@ -201,6 +210,17 @@ fi
 rm -f "$ROOTFS/tmp/pc-router-customize.sh"
 : > "$ROOTFS/etc/resolv.conf" 2>/dev/null || true
 ok "chroot customize done"
+# Результат универсальных фаз — в аннотации сборки (иначе тихий guard
+# в customize мог бы маскировать невставшие прошивки/Tailscale).
+for phase in "firmware+microcode" "tailscale"; do
+    if grep -q "customize-phase: $phase OK" "$LOGDIR/customize.log" 2>/dev/null; then
+        ok "customize phase OK: $phase"
+    elif grep -q "customize-phase: $phase FAILED" "$LOGDIR/customize.log" 2>/dev/null; then
+        printf '::warning title=DEBIANIMG::customize phase FAILED: %s (см. customize.log)\n' "$phase"
+    else
+        printf '::warning title=DEBIANIMG::customize phase marker missing: %s\n' "$phase"
+    fi
+done
 
 # --- 5. fstab + grub.cfg ---------------------------------------------------------
 cat > "$ROOTFS/etc/fstab" <<EOF
