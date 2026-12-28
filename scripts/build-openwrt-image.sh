@@ -153,8 +153,10 @@ if [ ! -s "$ax211_ucode" ] || [ ! -s "$ax211_pnvm" ]; then
        && curl -fsSL --retry 3 -o "$ax211_pnvm" "$ax211_base/iwlwifi-so-a0-gf-a0.pnvm" \
        && [ "$(stat -c %s "$ax211_ucode" 2>/dev/null || echo 0)" -gt 100000 ]; then
         echo "AX211 прошивка (so-a0-gf-a0-89 + pnvm) положена в образ"
+        printf '::notice title=AX211::iwlwifi-so-a0-gf-a0-89.ucode + pnvm downloaded into overlay\n'
     else
         rm -f "$ax211_ucode" "$ax211_pnvm"
+        printf '::error title=AX211::AX211 firmware download FAILED (kernel.org unreachable?)\n'
         echo "ВНИМАНИЕ: прошивка AX211 (iwlwifi-so-a0-gf-a0) не скачалась — в образе её не будет, WiFi у AX211 не заработает (нужен kernel.org)" >&2
         [ "${AX211_FIRMWARE_REQUIRED:-0}" = "1" ] && { echo "AX211_FIRMWARE_REQUIRED=1: падаем, чтобы релиз не ушёл без AX211" >&2; exit 1; }
     fi

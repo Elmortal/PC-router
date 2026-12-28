@@ -73,6 +73,7 @@ jobs:
         env:
           OPENWRT_VERSION_INPUT: ${{ inputs.openwrt_version || '24.10.6' }}
           ZAPRET_REQUIRED: "1"
+          AX211_FIRMWARE_REQUIRED: "1"
         run: ./scripts/build-openwrt-image.sh --version "$OPENWRT_VERSION_INPUT"
 
       - name: Annotate build failure lines
