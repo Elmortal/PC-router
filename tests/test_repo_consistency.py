@@ -1423,6 +1423,7 @@ class TestDebianImage(unittest.TestCase):
         for needle in ("::notice title=DEBIANIMG::", "debootstrap", "firmware-iwlwifi",
                        "grub-mkimage", "pc-router-firstboot", "non-free-firmware"):
             self.assertIn(needle, build)
+        self.assertIn("sgdisk", build)  # разбивка GPT (sfdisk-скрипт падал на CI)
         self.assertNotIn("--to-bytes", build)  # такой опции у numfmt нет (падало на CI)
         self.assertIn('numfmt --from=iec "$DISK_SIZE"', build)
 
