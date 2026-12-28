@@ -10,6 +10,10 @@
 /etc/rc.d/
 /etc/crontabs/
 /etc/dropbear/
+/etc/docker/
+/etc/sysctl.d/
+/etc/hotplug.d/
+/root/.ssh/
 /etc/passwd
 /etc/shadow
 /etc/group

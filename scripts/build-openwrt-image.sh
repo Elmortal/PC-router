@@ -242,7 +242,7 @@ MUST_PACKAGES=(
     kmod-fs-ext4 kmod-fs-vfat kmod-fs-exfat kmod-fs-ntfs3 kmod-nls-cp437 kmod-nls-iso8859-1
     usbutils lsblk hdparm ethtool iw iwinfo
     wpad-openssl luci-ssl
-    kmod-e1000e kmod-8139cp kmod-r8169 kmod-igb kmod-bnx2
+    kmod-e1000e kmod-8139cp kmod-r8169 kmod-igb kmod-igc kmod-e1000 kmod-bnx2
     kmod-br-netfilter kmod-veth
     jq curl ca-certificates
 )
@@ -252,6 +252,16 @@ MUST_PACKAGES=(
 # virtio-драйверы в образе ядра x86/64 уже есть; на других версиях подтянется.
 OPTIONAL_PACKAGES=(
     etherwake luci-app-wol kmod-nfnetlink-queue openvpn-openssl uhttpd-mod-ubus
+    # Универсальность по радиокартам/портам сверх wifi_chipset из конфига:
+    # современные ноутбуки/мини-ПК (Qualcomm ath11k, MediaTek MT7925,
+    # Broadcom PCIe, Realtek USB/PCIe). Список — OPTIONAL: отсутствующий
+    # в конкретной версии OpenWrt пакет сборка пропустит с предупреждением,
+    # а не упадёт. Сетевые карты без igc/e1000e (Intel I225/I226 в мини-ПК
+    # и старый e1000) — в MUST выше.
+    kmod-ath11k kmod-ath11k-pci ath11k-firmware-qca6390 ath11k-firmware-qcn9074
+    kmod-mt7925e kmod-mt7925-firmware
+    kmod-brcmfmac brcmfmac-firmware-43602a1-pcie brcmfmac-firmware-4356-pcie brcmfmac-firmware-4373-pcie
+    kmod-rtw88-8822bu kmod-rtw88-8821cu kmod-rtw88-8832bu kmod-tg3
     dockerd luci-app-dockerman docker-compose
     samba4-server luci-app-samba4
     avahi-daemon avahi-daemon-service-http avahi-utils

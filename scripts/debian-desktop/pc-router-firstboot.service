@@ -1,9 +1,11 @@
 [Unit]
 Description=PC-router first-boot provisioning (desktop profile)
 Documentation=file:/opt/pc-router/docs/DESKTOP.md
-After=network-online.target
-Wants=network-online.target
-Before=sddm.service display-manager.service
+# ВАЖНО: НЕ ставим Before=sddm: provisioner идёт фоном параллельно с
+# графическим входом (раньше он блокировал экран на минуты — выглядело
+# как зависание при первой загрузке). Киоск ждёт готовности панели сам.
+After=network-online.target systemd-udev-settle.service
+Wants=network-online.target systemd-udev-settle.service
 ConditionPathExists=!/etc/pc-router/.provisioned
 
 [Service]

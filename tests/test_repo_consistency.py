@@ -779,9 +779,18 @@ class TestOpenWrtPanelApiAndTheme(unittest.TestCase):
         build = (ROOT / "scripts/build-openwrt-image.sh").read_text()
         self.assertIn("etherwake", build)
         self.assertIn("luci-app-wol", build)
+        # Универсальные драйверы: современные порты/радио сверх базового набора
+        for pkg in ("kmod-igc", "kmod-e1000", "kmod-ath11k-pci",
+                    "ath11k-firmware-qca6390", "kmod-mt7925e",
+                    "brcmfmac-firmware-43602a1-pcie", "kmod-rtw88-8822bu"):
+            self.assertIn(pkg, build, pkg)
         first = (ROOT / "openwrt/files/etc/uci-defaults/99-pc-router").read_text()
         self.assertIn("api.token", first)
         self.assertIn("luci-static/proton2025", first)
+        # Регрессия: luci-base кладёт mediaurlbase=bootstrap, и проверка
+        # «только если пусто» никогда не ставила Proton по умолчанию.
+        self.assertIn("'/luci-static/bootstrap'", first)
+        self.assertIn("pcr_theme_missing", first)
         self.assertIn("uhttpd-mod-ubus", build)
         self.assertIn("ubus_prefix", first)
         self.assertIn("ubus_socket", first)
@@ -799,6 +808,7 @@ class TestOpenWrtPanelApiAndTheme(unittest.TestCase):
             "/etc/pc-router/", "/etc/config/", "/etc/zapret/", "/etc/tailscale/",
             "/etc/cloudflared/", "/etc/frp/", "/etc/samba/", "/etc/rc.d/",
             "/etc/crontabs/", "/etc/dropbear/", "/etc/passwd", "/etc/shadow",
+            "/etc/docker/", "/etc/sysctl.d/", "/etc/hotplug.d/", "/root/.ssh/",
         }
         conf = (ROOT / "openwrt/files/etc/sysupgrade.conf").read_text()
         conf_paths = {ln.strip() for ln in conf.splitlines()
@@ -1426,6 +1436,37 @@ class TestDebianImage(unittest.TestCase):
         self.assertIn("sgdisk", build)  # разбивка GPT (sfdisk-скрипт падал на CI)
         self.assertNotIn("--to-bytes", build)  # такой опции у numfmt нет (падало на CI)
         self.assertIn('numfmt --from=iec "$DISK_SIZE"', build)
+        # Универсальность: все популярные прошивки, микрокоды, Tailscale в образе
+        for fw in ("firmware-realtek", "firmware-atheros", "firmware-mediatek",
+                   "firmware-brcm80211", "firmware-linux-nonfree",
+                   "firmware-intel-graphics", "intel-microcode", "amd64-microcode"):
+            self.assertIn(fw, build, fw)
+        # Загрузка BIOS + UEFI/Secure Boot
+        for needle in ("EF02", "i386-pc", "bios_grub", "BIOS_BOOT",
+                       "shimx64.efi.signed", "grubx64.efi.signed", "shim-signed"):
+            self.assertIn(needle, build, needle)
+        self.assertIn("(hd0,gpt3)/boot/grub", build)  # корень теперь GPT3
+        # Полная копия репозитория в образ + вычистка кредов раннера из .git/config
+        self.assertIn("tar --exclude='./build'", build)
+        self.assertIn("extraheader", build)
+        self.assertIn("https://github.com/Elmortal/PC-router.git", build)
+        wf = read(".github/workflows/build-debian-image.yml")
+        for needle in ("shim-signed", "grub-efi-amd64-signed", "grub-pc-bin"):
+            self.assertIn(needle, wf, needle)
+
+    def test_firstboot_nonblocking_and_kiosk(self):
+        unit = read("scripts/debian-desktop/pc-router-firstboot.service")
+        self.assertNotIn("\nBefore=", unit)  # экран не должен ждать provisioner
+        self.assertIn("systemd-udev-settle", unit)
+        kiosk = ROOT / "scripts/debian-desktop/pc-router-kiosk.sh"
+        self.assertTrue(kiosk.is_file())
+        self.assertTrue(os.stat(kiosk).st_mode & stat.S_IXUSR)
+        ktext = kiosk.read_text()
+        self.assertIn("127.0.0.1/pc-router.html", ktext)  # ждёт панель
+        self.assertIn("LAN_IP", ktext)  # адрес из живого env, не прошитый при установке
+        inst = read("scripts/debian-desktop/install-router-desktop.sh")
+        self.assertIn("pc-router-kiosk.sh", inst)
+        self.assertIn("command -v tailscale", inst)  # в образе предустановлен — не ждём сеть
 
     def test_skip_apt_guards(self):
         self.assertIn("SKIP_APT", read("scripts/debian-desktop/install-router-desktop.sh"))
