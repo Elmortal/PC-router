@@ -148,7 +148,7 @@ printf 'intel-microcode intel-microcode/license select true\n' | debconf-set-sel
 if apt-get install -y --no-install-recommends \
     firmware-realtek firmware-atheros firmware-mediatek \
     firmware-brcm80211 firmware-libertas firmware-zd1211 firmware-carl9170 \
-    firmware-ipw2x00 firmware-misc-nonfree firmware-linux-nonfree \
+    firmware-misc-nonfree firmware-linux-nonfree \
     firmware-amd-graphics firmware-intel-graphics firmware-intel-misc \
     intel-microcode amd64-microcode; then
     echo "customize-phase: firmware+microcode OK"
@@ -217,7 +217,7 @@ for phase in "firmware+microcode" "tailscale"; do
         ok "customize phase OK: $phase"
     elif grep -q "customize-phase: $phase FAILED" "$LOGDIR/customize.log" 2>/dev/null; then
         printf '::warning title=DEBIANIMG::customize phase FAILED: %s (см. customize.log)\n' "$phase"
-        grep -aE 'E:|dpkg: error|Unable|broken packages|Conflicts|Depends:|not installable|404|license|License' "$LOGDIR/customize.log" 2>/dev/null \
+        grep -aE 'E:|dpkg: error|trying to overwrite|Unable|broken packages|Conflicts|Depends:|not installable|license|License' "$LOGDIR/customize.log" 2>/dev/null \
             | tail -20 | while IFS= read -r _line || [ -n "$_line" ]; do
                   printf '::error title=DEBIANIMG-%s::%s\n' "$phase" "${_line}"; done || true
     else
