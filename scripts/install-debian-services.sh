@@ -196,11 +196,15 @@ command -v apt-get >/dev/null 2>&1 || { echo "Этот скрипт — для D
 
 echo "=== PC-router (Debian fallback): установка сервисов ==="
 echo "Хранилище: $STORAGE_PATH"
-apt-get update
-pkgs="docker.io curl ca-certificates"
-[ "$ENABLE_SAMBA" = "1" ] && pkgs="$pkgs samba"
-# shellcheck disable=SC2086
-apt-get install -y $pkgs
+if [ "${SKIP_APT:-0}" = "1" ]; then
+    echo "SKIP_APT=1: пакеты уже установлены — пропускаю apt"
+else
+    apt-get update
+    pkgs="docker.io curl ca-certificates"
+    [ "$ENABLE_SAMBA" = "1" ] && pkgs="$pkgs samba"
+    # shellcheck disable=SC2086
+    apt-get install -y $pkgs
+fi
 systemctl enable --now docker
 
 if [ -d "$STORAGE_PATH" ] && ! grep -q " $STORAGE_PATH " /proc/mounts 2>/dev/null; then

@@ -1,0 +1,72 @@
+name: Build PC-router Debian image
+
+# Готовый загрузочный Debian-образ (KDE на мониторе): debootstrap + пакеты +
+# firstboot-применение профиля. Образ кладётся АССЕТАМИ в существующий релиз
+# (тег задаётся при запуске; по умолчанию — последний OpenWrt-релиз 1.12.x,
+# чтобы оба образа были в одном релизе). Сборка тяжёлая (10–25 мин).
+#
+# Запуск: Actions -> "Build PC-router Debian image" -> Run workflow.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Тег релиза, куда положить образ (например v1.12.2-2026.12.28)"
+        required: true
+        default: "v1.12.2-2026.12.28"
+        type: string
+      debian_release:
+        description: "Релиз Debian для debootstrap"
+        required: false
+        default: "trixie"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq debootstrap mtools dosfstools grub2-common grub-efi-amd64-bin zstd util-linux
+
+      - name: Build Debian image
+        env:
+          DEBIAN_RELEASE_INPUT: ${{ inputs.debian_release || 'trixie' }}
+        run: sudo bash scripts/build-debian-image.sh --debian-release "$DEBIAN_RELEASE_INPUT" --out out --workdir build/debian-image
+
+      - name: Annotate failure log tails
+        if: failure()
+        run: |
+          ann() { printf '::error title=debianimg-log::%s\n' "${1//%/\\%25}"; }
+          for f in build/debian-image/logs/*.log; do
+            [ -f "$f" ] || continue
+            ann "--- $(basename "$f") (tail) ---"
+            tail -c 1800 "$f" | tr '\n' ' ' | while IFS= read -r line; do ann "$line"; done || true
+          done
+          ls -la build/debian-image/ out/ 2>/dev/null | head -30 || true
+
+      - name: Upload workflow artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc-router-debian-image
+          path: |
+            out/pc-router-debian-*
+            out/sha256sums-debian.txt
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          files: |
+            out/pc-router-debian-*
+            out/sha256sums-debian.txt

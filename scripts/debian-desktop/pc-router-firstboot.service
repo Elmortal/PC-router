@@ -1,0 +1,16 @@
+[Unit]
+Description=PC-router first-boot provisioning (desktop profile)
+Documentation=file:/opt/pc-router/docs/DESKTOP.md
+After=network-online.target
+Wants=network-online.target
+Before=sddm.service display-manager.service
+ConditionPathExists=!/etc/pc-router/.provisioned
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pc-router-firstboot.sh
+RemainAfterExit=yes
+TimeoutStartSec=1200
+
+[Install]
+WantedBy=multi-user.target

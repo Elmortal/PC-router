@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# PC-router: сборка ГОТОВОГО загрузочного Debian-образа (KDE на мониторе).
+#
+# Что получается: pc-router-debian-<release>-x86-64.img.zst — GPT-диск
+# (EFI 512M + корень ext4) с предустановленной системой: Debian <release>,
+# KDE Plasma + SDDM-автологин пользователя router, Chromium-киоск панели,
+# hostapd/dnsmasq/nftables, Docker (HA/FileBrowser), Samba, Tailscale-
+# готовность, прошивка Intel (firmware-iwlwifi). Запись — как OpenWrt-образ:
+# распаковать и `dd` на диск/флешку. При ПЕРВОЙ загрузке юнит
+# pc-router-firstboot применяет десктопный профиль к железу именно этого ПК
+# (scripts/debian-desktop/install-router-desktop.sh с SKIP_APT=1: пакеты уже
+# в образе, сеть/arp-интерфейсы определяются в рантайме).
+#
+# Запуск на GitHub-раннере — .github/workflows/build-debian-image.yml.
+# Локально: sudo bash scripts/build-debian-image.sh [--dry-run]
+#   --debian-release trixie   (по умолчанию)
+#   --size 16G                (размер дискового образа)
+#   --out out --workdir build/debian-image
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+DEBIAN_RELEASE="${DEBIAN_RELEASE:-trixie}"
+DISK_SIZE="${DISK_SIZE:-16G}"
+OUT_DIR="out"
+WORK_DIR="build/debian-image"
+DRY_RUN=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --dry-run) DRY_RUN=1; shift ;;
+        --debian-release) DEBIAN_RELEASE="$2"; shift 2 ;;
+        --size) DISK_SIZE="$2"; shift 2 ;;
+        --out) OUT_DIR="$2"; shift 2 ;;
+        --workdir) WORK_DIR="$2"; shift 2 ;;
+        -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+        *) echo "Неизвестный аргумент: $1" >&2; exit 2 ;;
+    esac
+done
+
+ROOT_UUID="11111111-2222-4333-8444-555555555555"
+EFI_VOLID="20261228"
+EFI_UUID="${EFI_VOLID:0:4}-${EFI_VOLID:4:4}"
+EFI_BYTES=$((512 * 1024 * 1024))
+IMG_NAME="pc-router-debian-${DEBIAN_RELEASE}-x86-64.img"
+
+ok() { printf '::notice title=DEBIANIMG::%s\n' "$1"; echo "==> $1"; }
+
+if [ "$DRY_RUN" = "1" ]; then
+    echo "[dry-run] debootstrap $DEBIAN_RELEASE -> $WORK_DIR/rootfs (components: main,contrib,non-free,non-free-firmware)"
+    echo "[dry-run] chroot: apt install kde-plasma-desktop sddm chromium network-manager hostapd dnsmasq nftables docker.io samba firmware-iwlwifi ..."
+    echo "[dry-run] chroot: пользователь router + автологин SDDM, локали ru_RU/en_US, enable sddm/NetworkManager/ssh/dnsmasq/hostapd/docker/pc-router-firstboot"
+    echo "[dry-run] копия репозитория -> /opt/pc-router; pc-router-firstboot.sh/unit -> образ"
+    echo "[dry-run] mkfs.ext4 (-d rootfs, UUID=$ROOT_UUID) + grub-mkimage EFI + GPT-сборка ($DISK_SIZE) -> $OUT_DIR/$IMG_NAME"
+    echo "[dry-run] zstd -19 -> $OUT_DIR/$IMG_NAME.zst (если >1950M — split на части по 1900M)"
+    exit 0
+fi
+
+[ "$(id -u)" = "0" ] || { echo "Нужен root (debootstrap/mount): sudo bash $0" >&2; exit 1; }
+for cmd in debootstrap grub-mkimage mmd mcopy mkfs.vfat mkfs.ext4 sfdisk zstd numfmt; do
+    command -v "$cmd" >/dev/null 2>&1 || { printf '::error title=DEBIANIMG::missing host tool: %s\n' "$cmd"; echo "Не хватает инструмента на хосте: $cmd" >&2; exit 1; }
+done
+
+trap 'rc=$?; [ "$rc" -ne 0 ] && printf "::error title=DEBIANIMG::build failed rc=%s\n" "$rc"; exit "$rc"' ERR
+
+ROOTFS="$WORK_DIR/rootfs"
+LOGDIR="$WORK_DIR/logs"
+mkdir -p "$OUT_DIR" "$LOGDIR"
+cleanup_mounts() {
+    local d
+    for d in dev/pts dev sys proc; do
+        mountpoint -q "$ROOTFS/$d" 2>/dev/null && umount "$ROOTFS/$d" 2>/dev/null || true
+    done
+}
+trap cleanup_mounts EXIT
+
+# --- 1. Базовая система debootstrap -------------------------------------------
+rm -rf "$ROOTFS"
+mkdir -p "$ROOTFS"
+echo "==> debootstrap $DEBIAN_RELEASE..."
+if ! debootstrap --arch=amd64 \
+        --components=main,contrib,non-free,non-free-firmware \
+        --include=systemd,udev,sudo,openssh-server,linux-image-amd64,firmware-iwlwifi,locales,ca-certificates,curl \
+        "$DEBIAN_RELEASE" "$ROOTFS" http://deb.debian.org/debian \
+        >"$LOGDIR/debootstrap.log" 2>&1; then
+    tail -30 "$LOGDIR/debootstrap.log" || true
+    echo "debootstrap упал — см. $LOGDIR/debootstrap.log" >&2
+    exit 1
+fi
+ok "debootstrap $DEBIAN_RELEASE done"
+
+# --- 2. Монтирования для chroot + resolv.conf ---------------------------------
+for d in proc sys dev dev/pts; do
+    [ "$d" = "dev/pts" ] && mount -t devpts devpts "$ROOTFS/dev/pts" || mount --bind "/$d" "$ROOTFS/$d"
+done
+[ -f /etc/resolv.conf ] && cp -L /etc/resolv.conf "$ROOTFS/etc/resolv.conf" || true
+
+# --- 3. Репозиторий и firstboot-файлы в образ ---------------------------------
+install -d "$ROOTFS/opt/pc-router/scripts/debian-desktop" \
+           "$ROOTFS/opt/pc-router/scripts" \
+           "$ROOTFS/opt/pc-router/openwrt/files/www" \
+           "$ROOTFS/opt/pc-router/openwrt/files/usr/libexec/pc-router"
+cp "$ROOT_DIR/scripts/debian-desktop/install-router-desktop.sh" \
+   "$ROOT_DIR/scripts/debian-desktop/pc-router-panel.py" \
+   "$ROOTFS/opt/pc-router/scripts/debian-desktop/"
+cp "$ROOT_DIR/scripts/install-debian-services.sh" "$ROOTFS/opt/pc-router/scripts/"
+cp "$ROOT_DIR/openwrt/files/www/pc-router.html" "$ROOTFS/opt/pc-router/openwrt/files/www/"
+[ -f "$ROOT_DIR/openwrt/files/usr/libexec/pc-router/common.sh" ] \
+    && cp "$ROOT_DIR/openwrt/files/usr/libexec/pc-router/common.sh" \
+          "$ROOTFS/opt/pc-router/openwrt/files/usr/libexec/pc-router/" || true
+install -m 0755 "$ROOT_DIR/scripts/debian-desktop/pc-router-firstboot.sh" "$ROOTFS/usr/local/sbin/pc-router-firstboot.sh"
+install -m 0644 "$ROOT_DIR/scripts/debian-desktop/pc-router-firstboot.service" "$ROOTFS/etc/systemd/system/pc-router-firstboot.service"
+ok "repo files copied to /opt/pc-router"
+
+# --- 4. Кастомизация в chroot ---------------------------------------------------
+cat > "$ROOTFS/tmp/pc-router-customize.sh" <<'CUSTOMIZE_EOF'
+#!/bin/bash
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y --no-install-recommends \
+    kde-plasma-desktop sddm chromium network-manager hostapd dnsmasq nftables \
+    docker.io curl ca-certificates samba wireguard-tools python3 iw jq util-linux \
+    firmware-iwlwifi openssh-server sudo locales
+# Локали: русская (интерфейс пользователя образа) + английская
+sed -i 's/^# *en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/; s/^# *ru_RU.UTF-8 UTF-8/ru_RU.UTF-8 UTF-8/' /etc/locale.gen
+locale-gen en_US.UTF-8 ru_RU.UTF-8
+update-locale LANG=ru_RU.UTF-8
+ln -sf /usr/share/zoneinfo/Europe/Amsterdam /etc/localtime
+# Пользователь рабочего стола + автологин (установщик при первой загрузке повторит)
+id router >/dev/null 2>&1 || useradd -m -s /bin/bash router
+echo 'router:router' | chpasswd
+usermod -aG sudo,video,render,input,audio,docker router || true
+printf 'router ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/pc-router
+chmod 440 /etc/sudoers.d/pc-router
+mkdir -p /etc/sddm.conf.d
+printf '[Autologin]\nUser=router\nSession=plasma\nRelogin=false\n' > /etc/sddm.conf.d/pc-router.conf
+echo pc-router > /etc/hostname
+printf '127.0.0.1 localhost\n127.0.1.1 pc-router\n' > /etc/hosts
+mkdir -p /etc/pc-router
+# Пустой override: значения по умолчанию заданы в pc-router-firstboot.sh.
+# Для WiFi-аплинка с первой загрузки допишите сюда UPLINK_SSID=/UPLINK_PASSWORD=.
+: > /etc/pc-router/firstboot.env
+systemctl enable sddm NetworkManager ssh dnsmasq hostapd docker pc-router-firstboot.service 2>/dev/null || true
+# Сброс размера: кэши apt, документация, логи
+apt-get clean
+rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/*.deb
+rm -rf /usr/share/man /usr/share/info
+find /usr/share/doc -type f ! -iname 'copyright*' -delete 2>/dev/null || true
+find /usr/share/doc -mindepth 1 -type d -empty -delete 2>/dev/null || true
+rm -f /var/log/*.log /var/log/*.gz 2>/dev/null || true
+journalctl --vacuum-size=10M >/dev/null 2>&1 || true
+echo "customize done"
+CUSTOMIZE_EOF
+echo "==> chroot customize (пакеты KDE/Chromium/Docker — несколько минут)..."
+if ! chroot "$ROOTFS" /bin/bash /tmp/pc-router-customize.sh >"$LOGDIR/customize.log" 2>&1; then
+    tail -40 "$LOGDIR/customize.log" || true
+    echo "chroot customize упал — см. $LOGDIR/customize.log" >&2
+    exit 1
+fi
+rm -f "$ROOTFS/tmp/pc-router-customize.sh"
+: > "$ROOTFS/etc/resolv.conf" 2>/dev/null || true
+ok "chroot customize done"
+
+# --- 5. fstab + grub.cfg ---------------------------------------------------------
+cat > "$ROOTFS/etc/fstab" <<EOF
+UUID=$ROOT_UUID / ext4 defaults,noatime 0 1
+UUID=$EFI_UUID /boot/efi vfat defaults,umask=0077 0 2
+EOF
+KERNEL_NAME="$(basename "$(ls "$ROOTFS"/boot/vmlinuz-* 2>/dev/null | sort -V | tail -1)")"
+INITRD_NAME="$(basename "$(ls "$ROOTFS"/boot/initrd.img-* 2>/dev/null | sort -V | tail -1)")"
+[ -n "$KERNEL_NAME" ] && [ -n "$INITRD_NAME" ] || { echo "В rootfs нет ядра/initrd ($KERNEL_NAME/$INITRD_NAME)" >&2; exit 1; }
+mkdir -p "$ROOTFS/boot/grub"
+cat > "$ROOTFS/boot/grub/grub.cfg" <<EOF
+set timeout=5
+set default=0
+insmod part_gpt
+insmod ext2
+insmod fat
+menuentry "PC-router (Debian + KDE)" {
+    search --fs-uuid $ROOT_UUID --set=root
+    linux /boot/$KERNEL_NAME root=UUID=$ROOT_UUID ro quiet
+    initrd /boot/$INITRD_NAME
+}
+EOF
+cleanup_mounts
+trap - EXIT
+ok "fstab/grub.cfg written (kernel=$KERNEL_NAME)"
+
+# --- 6. Файловые образы разделов -------------------------------------------------
+DISK_BYTES="$(numfmt --from=iec --to-bytes "$DISK_SIZE")"
+ROOT_BYTES=$((DISK_BYTES - EFI_BYTES - 1048576))
+EFI_SECTORS=$((EFI_BYTES / 512))
+ROOT_START=$((2048 + EFI_SECTORS))
+ROOT_SECTORS=$((ROOT_BYTES / 512))
+
+truncate -s "$ROOT_BYTES" "$WORK_DIR/root.img"
+mkfs.ext4 -F -q -d "$ROOTFS" -U "$ROOT_UUID" -L PCROUTER_ROOT "$WORK_DIR/root.img"
+ok "root.ext4 created"
+
+printf 'search --fs-uuid %s --set=root\nset prefix=($root)/boot/grub\nconfigfile $prefix/grub.cfg\n' "$ROOT_UUID" \
+    > "$WORK_DIR/grub-early.cfg"
+grub-mkimage -O x86_64-efi -o "$WORK_DIR/BOOTX64.EFI" -c "$WORK_DIR/grub-early.cfg" \
+    -p '(hd0,gpt2)/boot/grub' part_gpt fat ext2 linux normal configfile search search_fs_uuid
+truncate -s "$EFI_BYTES" "$WORK_DIR/efi.img"
+mkfs.vfat -F 32 -n EFI -i "$EFI_VOLID" "$WORK_DIR/efi.img" >/dev/null
+mmd -i "$WORK_DIR/efi.img" ::/EFI ::/EFI/BOOT
+mcopy -i "$WORK_DIR/efi.img" "$WORK_DIR/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
+ok "EFI image created"
+
+# --- 7. GPT-диск -------------------------------------------------------------------
+truncate -s "$DISK_BYTES" "$WORK_DIR/disk.img"
+printf 'label: gpt\nunit: sectors\nstart=2048, size=%s, type=UEFI, name=EFI\nstart=%s, size=%s, type=Linux filesystem, name=PCROUTER_ROOT\n' \
+    "$EFI_SECTORS" "$ROOT_START" "$ROOT_SECTORS" | sfdisk "$WORK_DIR/disk.img"
+dd if="$WORK_DIR/efi.img" of="$WORK_DIR/disk.img" bs=512 seek=2048 conv=notrunc status=none
+dd if="$WORK_DIR/root.img" of="$WORK_DIR/disk.img" bs=512 seek="$ROOT_START" conv=notrunc status=none
+ok "GPT disk assembled"
+
+# --- 8. Сжатие (+ split, если больше лимита ассета GitHub 2 GiB) -------------------
+echo "==> zstd -19 (несколько минут)..."
+zstd -19 -T0 -q -f "$WORK_DIR/disk.img" -o "$OUT_DIR/$IMG_NAME.zst"
+rm -f "$WORK_DIR/disk.img" "$WORK_DIR/root.img" "$WORK_DIR/efi.img"
+IMG_SIZE="$(stat -c %s "$OUT_DIR/$IMG_NAME.zst")"
+if [ "$IMG_SIZE" -gt $((1950 * 1024 * 1024)) ]; then
+    echo "Образ больше лимита ассета GitHub — режу на части по 1900M"
+    split -b 1900M -d -a 2 "$OUT_DIR/$IMG_NAME.zst" "$OUT_DIR/$IMG_NAME.zst.part-"
+    rm -f "$OUT_DIR/$IMG_NAME.zst"
+    (cd "$OUT_DIR" && sha256sum "$IMG_NAME".zst.part-* > sha256sums-debian.txt)
+    ok "image ready (split): $(ls "$OUT_DIR"/"$IMG_NAME".zst.part-* | tr '\n' ' ')"
+else
+    (cd "$OUT_DIR" && sha256sum "$IMG_NAME.zst" > sha256sums-debian.txt)
+    ok "image ready: $IMG_NAME.zst ($IMG_SIZE bytes)"
+fi
+printf '::notice title=DEBIANIMG::done %s debian=%s\n' "$IMG_NAME" "$DEBIAN_RELEASE"
