@@ -225,10 +225,12 @@ ok "EFI image created"
 
 # --- 7. GPT-диск -------------------------------------------------------------------
 truncate -s "$DISK_BYTES" "$WORK_DIR/disk.img"
-if ! printf 'label: gpt\nunit: sectors\nstart=2048, size=%s, type=UEFI, name=EFI\nstart=%s, size=%s, type=Linux filesystem, name=PCROUTER_ROOT\n' \
-    "$EFI_SECTORS" "$ROOT_START" "$ROOT_SECTORS" | sfdisk "$WORK_DIR/disk.img" >"$LOGDIR/sfdisk.log" 2>&1; then
-    tail -20 "$LOGDIR/sfdisk.log" || true
-    echo "sfdisk failed — см. $LOGDIR/sfdisk.log" >&2
+if ! sgdisk --clear \
+    --new=1:2048:+512MiB --typecode=1:EF00 --change-name=1:EFI \
+    --new=2:0:0 --typecode=2:8300 --change-name=2:PCROUTER_ROOT \
+    "$WORK_DIR/disk.img" >"$LOGDIR/sgdisk.log" 2>&1; then
+    tail -20 "$LOGDIR/sgdisk.log" || true
+    echo "sgdisk failed — см. $LOGDIR/sgdisk.log" >&2
     exit 1
 fi
 ok "GPT table written"
