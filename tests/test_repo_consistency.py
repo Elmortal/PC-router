@@ -1375,6 +1375,15 @@ class TestAx211Firmware(unittest.TestCase):
         build = read("scripts/build-openwrt-image.sh")
         self.assertIn("ax211)", build)  # отдельная ветка wifi_packages_for
 
+    def test_release_workflow_requires_ax211(self):
+        # Релиз не должен уходить без AX211-прошивки: workflow ставит
+        # AX211_FIRMWARE_REQUIRED=1, скрипт пишет аннотацию со статусом.
+        wf = read(".github/workflows/build-release.yml")
+        self.assertIn('AX211_FIRMWARE_REQUIRED: "1"', wf)
+        build = read("scripts/build-openwrt-image.sh")
+        self.assertIn("::notice title=AX211::", build)
+        self.assertIn("::error title=AX211::", build)
+
 
 if __name__ == "__main__":
     unittest.main()
