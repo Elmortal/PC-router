@@ -47,8 +47,10 @@ jobs:
           ann() { printf '::error title=debianimg-log::%s\n' "${1//%/\\%25}"; }
           for f in build/debian-image/logs/*.log; do
             [ -f "$f" ] || continue
-            ann "--- $(basename "$f") (tail) ---"
-            ann "$(tail -c 1800 "$f" | tr '\n' ' ')"
+            ann "--- $(basename "$f") errors+phases ---"
+            ann "$(grep -aE 'E:|dpkg: error|Unable|NO_PUBKEY|public key|404|Failed|failed|ERROR|customize-phase|ВНИМАНИЕ' "$f" | tail -n 25 | tr '\n' ' ')"
+            ann "--- $(basename "$f") (last lines) ---"
+            ann "$(tail -n 40 "$f" | tr '\n' ' ')"
           done
           ls -la build/debian-image/ out/ 2>/dev/null | head -30 || true
 
