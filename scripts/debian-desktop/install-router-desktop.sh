@@ -160,9 +160,13 @@ log "PC-router ДЕСКТОПНЫЙ профиль (Debian + KDE): AP=$AP_SSID L
 
 # ── 1. Пакеты ────────────────────────────────────────────────────────────────
 log "[1/9] Пакеты: KDE Plasma, SDDM, Chromium, hostapd, dnsmasq, nftables, Docker, Samba, WireGuard-клиент"
-run apt-get update -qq
-run apt-get install -y kde-plasma-desktop sddm chromium network-manager hostapd dnsmasq nftables \
-    docker.io curl ca-certificates samba wireguard-tools python3 iw jq util-linux
+if [ "${SKIP_APT:-0}" = "1" ]; then
+    log "SKIP_APT=1: пропускаю установку пакетов (уже установлены в образе)"
+else
+    run apt-get update -qq
+    run apt-get install -y kde-plasma-desktop sddm chromium network-manager hostapd dnsmasq nftables \
+        docker.io curl ca-certificates samba wireguard-tools python3 iw jq util-linux
+fi
 
 # ── 2. Пользователь рабочего стола + автологин ───────────────────────────────
 log "[2/9] Пользователь $DESKTOP_USER и автологин KDE"

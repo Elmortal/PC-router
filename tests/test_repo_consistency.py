@@ -1404,5 +1404,43 @@ class TestAx211Firmware(unittest.TestCase):
         self.assertIn("::error title=AX211::", build)
 
 
+class TestDebianImage(unittest.TestCase):
+    """Готовый загрузочный Debian-образ: сборка, firstboot, workflow."""
+
+    def test_files_exist_executable(self):
+        for rel in ("scripts/build-debian-image.sh",
+                    "scripts/debian-desktop/pc-router-firstboot.sh",
+                    "scripts/debian-desktop/pc-router-firstboot.service",
+                    ".github/workflows/build-debian-image.yml"):
+            self.assertTrue((ROOT / rel).is_file(), rel)
+        for rel in ("scripts/build-debian-image.sh",
+                    "scripts/debian-desktop/pc-router-firstboot.sh"):
+            mode = os.stat(ROOT / rel).st_mode
+            self.assertTrue(mode & stat.S_IXUSR, f"{rel} не исполняемый")
+
+    def test_build_script_markers(self):
+        build = read("scripts/build-debian-image.sh")
+        for needle in ("::notice title=DEBIANIMG::", "debootstrap", "firmware-iwlwifi",
+                       "grub-mkimage", "pc-router-firstboot", "non-free-firmware"):
+            self.assertIn(needle, build)
+
+    def test_skip_apt_guards(self):
+        self.assertIn("SKIP_APT", read("scripts/debian-desktop/install-router-desktop.sh"))
+        self.assertIn("SKIP_APT", read("scripts/install-debian-services.sh"))
+        fb = read("scripts/debian-desktop/pc-router-firstboot.sh")
+        self.assertIn("SKIP_APT=1", fb)
+        self.assertIn(".provisioned", fb)
+
+    def test_workflow_dispatches_build(self):
+        wf = read(".github/workflows/build-debian-image.yml")
+        self.assertIn("scripts/build-debian-image.sh", wf)
+        self.assertIn("pc-router-debian-", wf)
+
+    def test_build_dry_run(self):
+        r = run(["bash", "scripts/build-debian-image.sh", "--dry-run"], timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("debootstrap", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
