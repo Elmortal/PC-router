@@ -159,19 +159,26 @@ if [ ! -s "$ax211_ucode" ] || [ ! -s "$ax211_pnvm" ]; then
     fi
     if [ "$ax211_ok" != "1" ]; then
         rm -f "$ax211_ucode" "$ax211_pnvm"
-        for deb_pool in "https://deb.debian.org/debian/pool/non-free-f/f/firmware-nonfree" \
-                        "https://deb.debian.org/debian/pool/non-free/f/firmware-nonfree"; do
-            deb_name="$(curl -fsSL --retry 2 --connect-timeout 20 "$deb_pool/" 2>/dev/null | grep -oE 'firmware-iwlwifi_[0-9][^"]*_all\.deb' | sort -V | tail -1 || true)"
-            [ -n "$deb_name" ] || continue
-            if curl -fsSL --retry 2 --connect-timeout 20 -o /tmp/firmware-iwlwifi.deb "$deb_pool/$deb_name" \
+        # Путь к .deb берём из официального индекса Packages.gz (не гадаем по листингу пула):
+        # trixie (non-free-firmware) → bookworm (non-free).
+        for deb_idx in \
+            "https://deb.debian.org/debian/dists/trixie/non-free-firmware/binary-amd64/Packages.gz" \
+            "https://deb.debian.org/debian/dists/bookworm/non-free/binary-amd64/Packages.gz"; do
+            deb_path="$(curl -fsSL --retry 2 --connect-timeout 20 "$deb_idx" 2>/dev/null | gzip -dc 2>/dev/null | awk '/^Package: firmware-iwlwifi$/{f=1} f&&/^Filename: /{print $2; exit}' || true)"
+            [ -n "$deb_path" ] || continue
+            if curl -fsSL --retry 2 --connect-timeout 20 -o /tmp/firmware-iwlwifi.deb "https://deb.debian.org/debian/$deb_path" \
                && rm -rf /tmp/iwlwifi-deb && mkdir -p /tmp/iwlwifi-deb \
-               && dpkg-deb -x /tmp/firmware-iwlwifi.deb /tmp/iwlwifi-deb 2>/dev/null \
-               && cp "/tmp/iwlwifi-deb/lib/firmware/iwlwifi-so-a0-gf-a0-89.ucode" "$ax211_ucode" \
-               && cp "/tmp/iwlwifi-deb/lib/firmware/iwlwifi-so-a0-gf-a0.pnvm" "$ax211_pnvm" \
-               && [ "$(stat -c %s "$ax211_ucode" 2>/dev/null || echo 0)" -gt 100000 ]; then
-                ax211_ok=1; ax211_diag="debian pool $deb_name"; break
+               && dpkg-deb -x /tmp/firmware-iwlwifi.deb /tmp/iwlwifi-deb 2>/dev/null; then
+                # Драйвер пробует API от старшей к младшей (77..89): годится любая so-a0-gf-a0-*.ucode, берём самую старшую.
+                ucode_src="$(ls /tmp/iwlwifi-deb/lib/firmware/iwlwifi-so-a0-gf-a0-*.ucode 2>/dev/null | sort -V | tail -1 || true)"
+                if [ -n "$ucode_src" ] \
+                   && cp "$ucode_src" "$ax211_ucode" \
+                   && cp "/tmp/iwlwifi-deb/lib/firmware/iwlwifi-so-a0-gf-a0.pnvm" "$ax211_pnvm" \
+                   && [ "$(stat -c %s "$ax211_ucode" 2>/dev/null || echo 0)" -gt 100000 ]; then
+                    ax211_ok=1; ax211_diag="debian $deb_path ($(basename "$ucode_src"))"; break
+                fi
             fi
-            ax211_diag="debian pool failed ($deb_pool/$deb_name)"
+            ax211_diag="debian failed ($deb_path)"
         done
     fi
     if [ "$ax211_ok" = "1" ]; then

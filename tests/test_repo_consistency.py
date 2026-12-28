@@ -1367,6 +1367,8 @@ class TestAx211Firmware(unittest.TestCase):
         self.assertIn("git.kernel.org", build)
         self.assertIn("deb.debian.org", build)          # fallback: Debian pool
         self.assertIn("firmware-iwlwifi", build)        # .deb, откуда берём файлы
+        self.assertIn("Packages.gz", build)             # путь к .deb — из индекса, не из листинга
+        self.assertIn("non-free-firmware", build)       # компонент trixie с прошивками
         self.assertIn("AX211_FIRMWARE_REQUIRED", build)
         for pkg in ("iwlwifi-firmware-ax101", "iwlwifi-firmware-ax200",
                     "iwlwifi-firmware-ax201", "iwlwifi-firmware-ax210",
