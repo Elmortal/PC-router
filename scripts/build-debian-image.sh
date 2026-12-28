@@ -193,15 +193,30 @@ ROOT_START=$((2048 + EFI_SECTORS))
 ROOT_SECTORS=$((ROOT_BYTES / 512))
 
 truncate -s "$ROOT_BYTES" "$WORK_DIR/root.img"
-mkfs.ext4 -F -q -d "$ROOTFS" -U "$ROOT_UUID" -L PCROUTER_ROOT "$WORK_DIR/root.img"
+if ! mkfs.ext4 -F -d "$ROOTFS" -U "$ROOT_UUID" -L PCROUTER_ROOT "$WORK_DIR/root.img" >"$LOGDIR/mkfs-root.log" 2>&1; then
+    tail -20 "$LOGDIR/mkfs-root.log" || true
+    echo "mkfs.ext4 root failed — см. $LOGDIR/mkfs-root.log" >&2
+    exit 1
+fi
 ok "root.ext4 created"
 
 printf 'search --fs-uuid %s --set=root\nset prefix=($root)/boot/grub\nconfigfile $prefix/grub.cfg\n' "$ROOT_UUID" \
     > "$WORK_DIR/grub-early.cfg"
-grub-mkimage -O x86_64-efi -o "$WORK_DIR/BOOTX64.EFI" -c "$WORK_DIR/grub-early.cfg" \
-    -p '(hd0,gpt2)/boot/grub' part_gpt fat ext2 linux normal configfile search search_fs_uuid
+if ! grub-mkimage -O x86_64-efi -o "$WORK_DIR/BOOTX64.EFI" -c "$WORK_DIR/grub-early.cfg" \
+    -p '(hd0,gpt2)/boot/grub' part_gpt fat ext2 linux normal configfile search search_fs_uuid \
+    >"$LOGDIR/grub-mkimage.log" 2>&1; then
+    tail -20 "$LOGDIR/grub-mkimage.log" || true
+    echo "grub-mkimage failed — см. $LOGDIR/grub-mkimage.log" >&2
+    exit 1
+fi
+ok "BOOTX64.EFI created"
+
 truncate -s "$EFI_BYTES" "$WORK_DIR/efi.img"
-mkfs.vfat -F 32 -n EFI -i "$EFI_VOLID" "$WORK_DIR/efi.img" >/dev/null
+if ! mkfs.vfat -F 32 -n EFI -i "$EFI_VOLID" "$WORK_DIR/efi.img" >"$LOGDIR/mkfs-efi.log" 2>&1; then
+    tail -20 "$LOGDIR/mkfs-efi.log" || true
+    echo "mkfs.vfat failed — см. $LOGDIR/mkfs-efi.log" >&2
+    exit 1
+fi
 mmd -i "$WORK_DIR/efi.img" ::/EFI ::/EFI/BOOT
 mcopy -i "$WORK_DIR/efi.img" "$WORK_DIR/BOOTX64.EFI" ::/EFI/BOOT/BOOTX64.EFI
 ok "EFI image created"
