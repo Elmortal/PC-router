@@ -1423,6 +1423,8 @@ class TestDebianImage(unittest.TestCase):
         for needle in ("::notice title=DEBIANIMG::", "debootstrap", "firmware-iwlwifi",
                        "grub-mkimage", "pc-router-firstboot", "non-free-firmware"):
             self.assertIn(needle, build)
+        self.assertNotIn("--to-bytes", build)  # такой опции у numfmt нет (падало на CI)
+        self.assertIn('numfmt --from=iec "$DISK_SIZE"', build)
 
     def test_skip_apt_guards(self):
         self.assertIn("SKIP_APT", read("scripts/debian-desktop/install-router-desktop.sh"))
