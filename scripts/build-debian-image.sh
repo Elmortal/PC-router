@@ -55,7 +55,7 @@ if [ "$DRY_RUN" = "1" ]; then
 fi
 
 [ "$(id -u)" = "0" ] || { echo "Нужен root (debootstrap/mount): sudo bash $0" >&2; exit 1; }
-for cmd in debootstrap grub-mkimage mmd mcopy mkfs.vfat mkfs.ext4 sfdisk zstd numfmt; do
+for cmd in debootstrap grub-mkimage mmd mcopy mkfs.vfat mkfs.ext4 sgdisk zstd numfmt; do
     command -v "$cmd" >/dev/null 2>&1 || { printf '::error title=DEBIANIMG::missing host tool: %s\n' "$cmd"; echo "Не хватает инструмента на хосте: $cmd" >&2; exit 1; }
 done
 
