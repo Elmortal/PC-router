@@ -65,6 +65,7 @@ class TestShellSyntax(unittest.TestCase):
                     "openwrt/files/usr/sbin/pc-router-status",
                     "openwrt/files/usr/sbin/pc-router-speed",
                     "openwrt/files/etc/init.d/pc-router-tune",
+                    "openwrt/files/etc/init.d/pc-router-wireless-fix",
                     "windows/build-in-wsl.sh",
                     "openwrt/files/usr/sbin/pc-router-erase-os",
                     "openwrt/files/usr/sbin/pc-router-update"]:
@@ -1292,6 +1293,19 @@ package.loaded["luci.model.uci"] = { cursor = function() return __fake_cursor en
                        "queue to 200", "install_vpn_archive", "apply_wg_client"):
             self.assertIn(needle, lua)
         self.assertNotIn("(по SSH)", lua)
+
+    def test_wireless_path_fix_service(self):
+        # Сгенерированный конфиг не содержит path у wifi-device (сборка не знает
+        # железо): привязку к phy при загрузке чинит pc-router-wireless-fix.
+        rel = "etc/init.d/pc-router-wireless-fix"
+        p = ROOT / "openwrt/files" / rel
+        self.assertTrue(p.is_file(), rel)
+        text = p.read_text()
+        self.assertIn("uci set wireless.${radio}.path=", text)
+        self.assertIn("wifi up", text)
+        self.assertIn("START=95", text)
+        defaults = (ROOT / "openwrt/files/etc/uci-defaults/99-pc-router").read_text()
+        self.assertIn("pc-router-wireless-fix", defaults)
 
 
 class TestDebianDesktopProfile(unittest.TestCase):
