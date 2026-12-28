@@ -31,7 +31,9 @@ def read(rel):
 
 class TestShellSyntax(unittest.TestCase):
     def test_all_host_scripts_bash_n(self):
-        scripts = [ROOT / "install.sh"] + sorted((ROOT / "scripts").glob("*.sh")) + sorted((ROOT / "windows").glob("*.sh"))
+        scripts = ([ROOT / "install.sh"] + sorted((ROOT / "scripts").glob("*.sh"))
+                   + sorted((ROOT / "scripts" / "debian-desktop").glob("*.sh"))
+                   + sorted((ROOT / "windows").glob("*.sh")))
         self.assertTrue(scripts)
         for s in scripts:
             r = run(["bash", "-n", str(s)])
@@ -56,6 +58,7 @@ class TestShellSyntax(unittest.TestCase):
     def test_scripts_executable(self):
         for rel in ["install.sh", "scripts/build-openwrt-image.sh", "scripts/write-image.sh",
                     "scripts/qemu-test.sh", "scripts/detect-hardware.sh", "scripts/setup-wizard.sh",
+                    "scripts/debian-desktop/install-router-desktop.sh", "scripts/install-debian-services.sh",
                     "tools/generate_config.py",
                     "openwrt/files/etc/init.d/homeassistant",
                     "openwrt/files/etc/init.d/pc-router-storage",
@@ -1289,6 +1292,88 @@ package.loaded["luci.model.uci"] = { cursor = function() return __fake_cursor en
                        "queue to 200", "install_vpn_archive", "apply_wg_client"):
             self.assertIn(needle, lua)
         self.assertNotIn("(по SSH)", lua)
+
+
+class TestDebianDesktopProfile(unittest.TestCase):
+    """Debian/KDE-профиль (scripts/debian-desktop/) — общий вход и отсутствие
+    WireGuard-сервера wg0 (доступ извне только Tailscale)."""
+
+    def test_install_sh_wires_desktop(self):
+        s = read("install.sh")
+        self.assertIn("desktop)", s)
+        self.assertIn("debian-services)", s)
+        self.assertIn("scripts/debian-desktop/install-router-desktop.sh", s)
+
+    def test_files_exist_executable(self):
+        for rel in ("scripts/debian-desktop/install-router-desktop.sh",
+                    "scripts/debian-desktop/pc-router-panel.py",
+                    "scripts/install-debian-services.sh",
+                    "docs/DESKTOP.md", "docs/TRY_UBUNTU.md"):
+            self.assertTrue((ROOT / rel).is_file(), rel)
+        for rel in ("scripts/debian-desktop/install-router-desktop.sh",
+                    "scripts/install-debian-services.sh"):
+            mode = os.stat(ROOT / rel).st_mode
+            self.assertTrue(mode & stat.S_IXUSR, f"{rel} не исполняемый")
+
+    def test_no_wireguard_server_anywhere(self):
+        #был удалён решением «доступ извне только Tailscale» (как в OpenWrt)
+        texts = {
+            "desktop": read("scripts/debian-desktop/install-router-desktop.sh"),
+            "panel": read("scripts/debian-desktop/pc-router-panel.py"),
+            "services": read("scripts/install-debian-services.sh"),
+            "DESKTOP.md": read("docs/DESKTOP.md"),
+            "TRY_UBUNTU.md": read("docs/TRY_UBUNTU.md"),
+        }
+        forbidden = ["wg0", "add-client", "wg-quick@wg0"]
+        for rel, text in texts.items():
+            for needle in forbidden:
+                self.assertNotIn(needle, text, f"{rel}: найден запрещённый {needle!r}")
+        # VPN-клиент для всей сети (pcrvpn) при этом сохранён
+        self.assertIn("pcrvpn", texts["desktop"])
+        self.assertIn("pcrvpn", texts["panel"])
+        self.assertIn("tailscale", texts["desktop"].lower())
+
+    def test_panel_selftest_json_shape(self):
+        r = run(["python3", "scripts/debian-desktop/pc-router-panel.py", "--selftest"],
+                timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        j = json.loads(r.stdout)
+        for key in ("wifi", "services", "lan_ip"):
+            self.assertIn(key, j)
+        self.assertIn("vpn_client", j["services"])
+        self.assertTrue(j["services"]["vpn"]["enabled"] is False)
+
+    def test_desktop_and_services_dry_run(self):
+        for cmd in (["bash", "scripts/debian-desktop/install-router-desktop.sh", "--dry-run"],
+                    ["bash", "scripts/install-debian-services.sh", "--dry-run"]):
+            r = run(cmd, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn("wg0", r.stdout)
+
+    def test_readme_documents_desktop_profile(self):
+        readme = read("README.md")
+        self.assertIn("docs/DESKTOP.md", readme)
+        self.assertIn("./install.sh desktop", readme)
+
+
+class TestAx211Firmware(unittest.TestCase):
+    """AX211: пакетного firmware-пакета в фиде 24.10 нет — сборка обязана
+    положить so-a0-gf-a0-89.ucode + pnvm в overlay и подключить AX-пакеты."""
+
+    def test_ax211_firmware_packaged(self):
+        build = read("scripts/build-openwrt-image.sh")
+        self.assertIn("iwlwifi-so-a0-gf-a0-89.ucode", build)
+        self.assertIn("iwlwifi-so-a0-gf-a0.pnvm", build)
+        self.assertIn("git.kernel.org", build)
+        self.assertIn("AX211_FIRMWARE_REQUIRED", build)
+        for pkg in ("iwlwifi-firmware-ax101", "iwlwifi-firmware-ax200",
+                    "iwlwifi-firmware-ax201", "iwlwifi-firmware-ax210",
+                    "iwlwifi-firmware-ax411", "iwlwifi-firmware-be200"):
+            self.assertIn(pkg, build)
+
+    def test_ax211_specific_detection_key(self):
+        build = read("scripts/build-openwrt-image.sh")
+        self.assertIn("ax211)", build)  # отдельная ветка wifi_packages_for
 
 
 if __name__ == "__main__":

@@ -271,6 +271,35 @@ Zapret (nfqws собран в образ), VPN-клиент для всей се
 
 ---
 
+## Профиль с рабочим столом на железе (Debian + KDE)
+
+Если нужна оболочка **прямо на мониторе** этого ПК (KDE, мышь, окна) — есть
+второй профиль: на внутренний диск **обычным установщиком ставится Debian 12
+или Ubuntu 24.04** (это настоящая система на весь диск, а не загрузочная
+флешка), а затем одной командой этот самый компьютер превращается в роутер:
+
+```bash
+sudo AP_SSID=PC-Router AP_PASSWORD=... UPLINK_SSID=MainRouter UPLINK_PASSWORD=... \
+     ./install.sh desktop
+```
+
+Что получится в этой одной установленной системе: KDE Plasma на мониторе с
+киоском той же панели PC-router на весь экран, nftables NAT, dnsmasq
+(LAN `192.168.5.0/24`), своя WiFi-точка (hostapd; аплинк — NetworkManager STA
+или кабель), HA/FileBrowser/Samba в Docker. Удалённый доступ — **Tailscale**
+(WireGuard-сервер не используется); провайдерский VPN-клиент «для всей сети»
+(pcrvpn) и Zapret (`ENABLE_ZAPRET=1` при установке) сохранены.
+
+Если стирать ОС нельзя, а нужен только стек HA/файлов без роутера и стола:
+`sudo ./install.sh debian-services --storage /mnt/storage` — это **не** роутер,
+а только сервисы.
+
+Подробно: [docs/DESKTOP.md](docs/DESKTOP.md), пошаговая проба с нуля на
+Ubuntu: [docs/TRY_UBUNTU.md](docs/TRY_UBUNTU.md). Основной OpenWrt-профиль
+(загрузочный образ на диск/флешку, обновления с GitHub) этим не меняется.
+
+---
+
 ## Обновление и бэкапы
 
 ```bash
@@ -351,9 +380,10 @@ powershell -ExecutionPolicy Bypass -File .\windows\qemu-test.ps1
 ```
 
 Покрыты: генератор конфигов (все 3 режима, валидация, секреты не попадают в
-summary), синтаксис всех скриптов, dry-run мастера/сборки/записи образа, JSON
-детекта железа, консистентность образов и портов между docker-compose.yml
-и OpenWrt-сервисами, панель (Lua API на OpenWrt) и обновление системы.
+summary), синтаксис всех скриптов, dry-run мастера/сборки/записи образа и
+Debian-установщиков, JSON детекта железа, консистентность образов и портов
+между docker-compose.yml, OpenWrt-сервисами и Debian-юнитами, панели
+(Lua API на OpenWrt и Python-панель Debian-профиля) и обновление системы.
 
 ## Безопасность (чек-лист после установки)
 
@@ -366,7 +396,7 @@ summary), синтаксис всех скриптов, dry-run мастера/�
 ## Структура репозитория
 
 ```
-install.sh                 единый вход (detect/wizard/build/write/qemu/test)
+install.sh                 единый вход (detect/wizard/build/write/qemu/desktop/debian-services/test)
 config.example.env         шаблон конфигурации (без секретов)
 config.secrets.example.env шаблон секретов (копируется в config.secrets.env, 0600)
 tools/generate_config.py   генератор UCI-конфигов OpenWrt из config.env
@@ -376,6 +406,8 @@ scripts/
   build-openwrt-image.sh   сборка образа OpenWrt Image Builder'ом
   write-image.sh           безопасная запись образа на диск
   qemu-test.sh             тест образа в QEMU
+  install-debian-services.sh  fallback: сервисы на Debian без прошивки
+  debian-desktop/          Debian/KDE-профиль: desktop-установщик + Python-панель
 openwrt/files/             overlay в образ: службы, hotplug, uci-defaults, панель, CLI-утилиты
 docker-compose.yml         те же сервисы для QEMU/внешнего запуска
 homeassistant/             базовая configuration.yaml (копируется при сборке)

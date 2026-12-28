@@ -138,6 +138,28 @@ if [ ! -x "$zapret_bin" ]; then
     rm -rf build/zapret-work
 fi
 
+# Intel AX211 (CNVi, iwlwifi-so-a0-gf-a0): в фиде 24.10 отдельного пакета прошивки НЕТ
+# (пакет ax210 ставит файлы ty-*, а AX211 нужен именно so-*), а ядро 6.6 требует
+# API 77..89. Без этих двух файлов у AX211 — «no suitable firmware found», нет ни
+# одного wlan и `iwinfo` пуст. Кладём файлы в overlay напрямую с kernel.org
+# (linux-firmware). Не fatal (как zapret без ZAPRET_REQUIRED): недоступность
+# kernel.org превращается в громкое предупреждение, а не в упавшую сборку.
+mkdir -p "$OVERLAY_DIR/lib/firmware"
+ax211_ucode="$OVERLAY_DIR/lib/firmware/iwlwifi-so-a0-gf-a0-89.ucode"
+ax211_pnvm="$OVERLAY_DIR/lib/firmware/iwlwifi-so-a0-gf-a0.pnvm"
+if [ ! -s "$ax211_ucode" ] || [ ! -s "$ax211_pnvm" ]; then
+    ax211_base="https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain"
+    if curl -fsSL --retry 3 -o "$ax211_ucode" "$ax211_base/iwlwifi-so-a0-gf-a0-89.ucode" \
+       && curl -fsSL --retry 3 -o "$ax211_pnvm" "$ax211_base/iwlwifi-so-a0-gf-a0.pnvm" \
+       && [ "$(stat -c %s "$ax211_ucode" 2>/dev/null || echo 0)" -gt 100000 ]; then
+        echo "AX211 прошивка (so-a0-gf-a0-89 + pnvm) положена в образ"
+    else
+        rm -f "$ax211_ucode" "$ax211_pnvm"
+        echo "ВНИМАНИЕ: прошивка AX211 (iwlwifi-so-a0-gf-a0) не скачалась — в образе её не будет, WiFi у AX211 не заработает (нужен kernel.org)" >&2
+        [ "${AX211_FIRMWARE_REQUIRED:-0}" = "1" ] && { echo "AX211_FIRMWARE_REQUIRED=1: падаем, чтобы релиз не ушёл без AX211" >&2; exit 1; }
+    fi
+fi
+
 # pc-router.env из генератора — источник правды по тогглам сервисов для сборки
 set -a; # shellcheck disable=SC1090
 . "$GEN_DIR/etc/pc-router/pc-router.env"; set +a
@@ -211,9 +233,16 @@ wifi_packages_for() {
         ath9k)   echo "kmod-ath9k kmod-ath9k-htc" ;;
         ath10k)  echo "kmod-ath10k ath10k-firmware-qca988x ath10k-firmware-qca9984 ath10k-firmware-qca4019 ath10k-firmware-qca6174 ath10k-firmware-qca9377" ;;
         mt76)    echo "kmod-mt7603 kmod-mt7615e kmod-mt76x2 kmod-mt7921e kmod-mt7921-firmware kmod-mt7922-firmware mt7622-firmware" ;;
-        iwlwifi) echo "kmod-iwlwifi iwlwifi-firmware-iwl3168 iwlwifi-firmware-iwl8265 iwlwifi-firmware-iwl9260 iwlwifi-firmware-iwl1000 iwlwifi-firmware-iwl105" ;;
-        rtw88)   echo "kmod-rtw88-8821ce kmod-rtw88-8723de kmod-rtw88-8822ce kmod-rtw89-8852ae" ;;
-        all)     echo "kmod-ath9k kmod-ath9k-htc kmod-ath10k ath10k-firmware-qca988x ath10k-firmware-qca9984 ath10k-firmware-qca4019 ath10k-firmware-qca6174 ath10k-firmware-qca9377 kmod-mt7603 kmod-mt7615e kmod-mt76x2 kmod-mt7921e kmod-mt7921-firmware kmod-iwlwifi iwlwifi-firmware-iwl3168 iwlwifi-firmware-iwl9260 kmod-rtw88-8821ce kmod-rtw88-8723de kmod-rtw88-8822ce" ;;
+        ax101)     echo "kmod-iwlwifi iwlwifi-firmware-ax101" ;;
+        ax200)     echo "kmod-iwlwifi iwlwifi-firmware-ax200" ;;
+        ax201)     echo "kmod-iwlwifi iwlwifi-firmware-ax201" ;;
+        ax210)     echo "kmod-iwlwifi iwlwifi-firmware-ax210" ;;
+        ax211)     echo "kmod-iwlwifi" ;;  # прошивка AX211 кладётся в overlay ниже (пакета в 24.10 нет)
+        ax411)     echo "kmod-iwlwifi iwlwifi-firmware-ax411" ;;
+        be200)     echo "kmod-iwlwifi iwlwifi-firmware-be200" ;;
+        iwlwifi)   echo "kmod-iwlwifi iwlwifi-firmware-iwl3168 iwlwifi-firmware-iwl8265 iwlwifi-firmware-iwl9260 iwlwifi-firmware-iwl1000 iwlwifi-firmware-iwl105 iwlwifi-firmware-ax101 iwlwifi-firmware-ax200 iwlwifi-firmware-ax201 iwlwifi-firmware-ax210 iwlwifi-firmware-ax411 iwlwifi-firmware-be200" ;;
+        rtw88)     echo "kmod-rtw88-8821ce kmod-rtw88-8723de kmod-rtw88-8822ce kmod-rtw89-8852ae" ;;
+        all)     echo "kmod-ath9k kmod-ath9k-htc kmod-ath10k ath10k-firmware-qca988x ath10k-firmware-qca9984 ath10k-firmware-qca4019 ath10k-firmware-qca6174 ath10k-firmware-qca9377 kmod-mt7603 kmod-mt7615e kmod-mt76x2 kmod-mt7921e kmod-mt7921-firmware kmod-iwlwifi iwlwifi-firmware-iwl3168 iwlwifi-firmware-iwl8265 iwlwifi-firmware-iwl9260 iwlwifi-firmware-iwl1000 iwlwifi-firmware-iwl105 iwlwifi-firmware-ax101 iwlwifi-firmware-ax200 iwlwifi-firmware-ax201 iwlwifi-firmware-ax210 iwlwifi-firmware-ax411 iwlwifi-firmware-be200 kmod-rtw88-8821ce kmod-rtw88-8723de kmod-rtw88-8822ce" ;;
         *)       echo "$1" ;;  # явный список через пробел
     esac
 }
