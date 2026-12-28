@@ -193,6 +193,7 @@ if [ "$PCR_FIRST_BOOT" = "1" ]; then
     [ -x /etc/init.d/avahi-daemon ] && pcr_is_enabled ENABLE_HOMEASSISTANT && /etc/init.d/avahi-daemon enable 2>/dev/null || true
     [ -x /etc/init.d/pc-router-storage ] && /etc/init.d/pc-router-storage enable 2>/dev/null || true
     [ -x /etc/init.d/pc-router-tune ] && /etc/init.d/pc-router-tune enable 2>/dev/null || true
+    [ -x /etc/init.d/pc-router-wireless-fix ] && /etc/init.d/pc-router-wireless-fix enable 2>/dev/null || true
     # Применить тюнинг сразу при первом запуске (служба повторит при каждой загрузке)
     pcr_is_enabled DISABLE_WIFI_POWERSAVE && pcr_apply_performance_tuning || true
     [ -x /etc/init.d/homeassistant ] && (pcr_is_enabled ENABLE_HOMEASSISTANT || pcr_is_enabled ENABLE_FILEBROWSER || pcr_is_enabled ENABLE_ZIGBEE2MQTT) \
@@ -217,6 +218,10 @@ if uci -q get network.wg0 >/dev/null 2>&1; then
     uci commit firewall 2>/dev/null || true
     pcr_log "WireGuard-сервер wg0 удалён при обновлении (доступ извне — Tailscale)"
 fi
+
+# Включить фикс привязки WiFi-радио (path к phy) также на обновлённых системах:
+# включённость служб хранится в /etc/rc.d, и без этого новый скрипт не запустится.
+[ -x /etc/init.d/pc-router-wireless-fix ] && /etc/init.d/pc-router-wireless-fix enable 2>/dev/null || true
 
 # Применить fstab сразу (block mount смонтирует устройства без перезагрузки)
 command -v block >/dev/null 2>&1 && block mount >/dev/null 2>&1 || true

@@ -1,0 +1,88 @@
+#!/bin/sh /etc/rc.common
+# PC-router: привязка WiFi-радио к железу при каждой загрузке (START=95).
+#
+# Сгенерированный при сборке /etc/config/wireless не содержит 'path' у
+# wifi-device: сборка не знает железо целевого ПК. OpenWrt 24.10 без path
+# радио не привязывает («Could not find PHY for device 'radio0'»), а
+# авто-детект добавляет отключённую копию радио с путём, которая phy
+# перехватывает. Этот скрипт: ждёт phy, проставляет path из sysfs,
+# удаляет отключённые дубли и перезапускает WiFi. Идемпотентно: если всё
+# уже привязано — мгновенный no-op.
+START=95
+STOP=10
+
+start_service() {
+    . /usr/libexec/pc-router/common.sh
+    pcr_load_env
+    local ap_radio="${WIFI_RADIO_FOR_AP:-radio0}"
+    local sta_radio="${WIFI_RADIO_FOR_STA:-radio0}"
+    local radios="$ap_radio"
+    [ "$sta_radio" != "$ap_radio" ] && radios="$radios $sta_radio"
+
+    # Нужно ли что-то чинить: нет path у наших радио или есть отключённый дубль.
+    local need=0 radio sec
+    for radio in $radios; do
+        [ -n "$(uci -q get wireless.${radio}.type 2>/dev/null)" ] || continue
+        [ -z "$(uci -q get wireless.${radio}.path 2>/dev/null)" ] && need=1
+    done
+    for sec in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.]*\)=wifi-device$/\1/p'); do
+        case " $radios " in *" $sec "*) continue ;; esac
+        [ "$(uci -q get wireless.${sec}.disabled 2>/dev/null)" = "1" ] && need=1
+    done
+    [ "$need" = "0" ] && return 0
+
+    # Ждём phy нужных радио. С медленной флешки регистрация может занять >60 c;
+    # после первой попытки (маркер) ждём недолго, чтобы не тормозить загрузку
+    # на машинах без WiFi-железа.
+    local cap=150
+    [ -e /etc/pc-router/.wireless-fix-attempted ] && cap=20
+    local waited=0 phy ready
+    while [ "$waited" -lt "$cap" ]; do
+        ready=1
+        for radio in $radios; do
+            [ -n "$(uci -q get wireless.${radio}.type 2>/dev/null)" ] || continue
+            phy="phy${radio#radio}"
+            [ -e "/sys/class/ieee80211/$phy" ] || ready=0
+        done
+        [ "$ready" = "1" ] && break
+        sleep 5
+        waited=$((waited + 5))
+    done
+    touch /etc/pc-router/.wireless-fix-attempted 2>/dev/null || true
+
+    local changed=0 iface p
+    # 1) Удалить отключённые дублирующие wifi-device и их интерфейсы:
+    #    отключённая копия с path перехватывает phy у рабочего радио.
+    for sec in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.]*\)=wifi-device$/\1/p'); do
+        case " $radios " in *" $sec "*) continue ;; esac
+        [ "$(uci -q get wireless.${sec}.disabled 2>/dev/null)" = "1" ] || continue
+        for iface in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.]*\)=wifi-iface$/\1/p'); do
+            if [ "$(uci -q get wireless.${iface}.device 2>/dev/null)" = "$sec" ]; then
+                uci delete "wireless.${iface}" && changed=1
+            fi
+        done
+        if uci delete "wireless.${sec}"; then
+            changed=1
+            pcr_log "wireless-fix: удалено отключённое радио-дубль $sec"
+        fi
+    done
+    # 2) Проставить path нашим радио из sysfs.
+    for radio in $radios; do
+        [ -n "$(uci -q get wireless.${radio}.type 2>/dev/null)" ] || continue
+        [ -n "$(uci -q get wireless.${radio}.path 2>/dev/null)" ] && continue
+        phy="phy${radio#radio}"
+        p="$(readlink -f "/sys/class/ieee80211/$phy/device" 2>/dev/null | sed 's|^/sys/devices/||')"
+        if [ -n "$p" ] && [ -e "/sys/class/ieee80211/$phy" ]; then
+            uci set wireless.${radio}.path="$p" && changed=1
+            pcr_log "wireless-fix: ${radio}.path=$p"
+        else
+            pcr_log "wireless-fix: $phy не найден — радио ${radio} остаётся без path"
+        fi
+    done
+    if [ "$changed" = "1" ]; then
+        uci commit wireless
+        wifi up
+        pcr_log "wireless-fix: конфиг WiFi исправлен, выполнен wifi up"
+    fi
+    return 0
+}

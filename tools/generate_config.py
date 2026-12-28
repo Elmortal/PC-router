@@ -464,6 +464,9 @@ def gen_wireless(cfg: dict) -> str:
     up_band, up_htmode, up_channel = uplink_band_htmode_channel(cfg)
     same_radio = ap_radio == sta_radio
 
+    # NB: 'option path' к phy здесь НЕ пишем: сборка не знает железо целевого ПК.
+    # Привязку радио к phy при загрузке проставляет pc-router-wireless-fix
+    # (etc/init.d): без path OpenWrt 24.10 радио не находит («Could not find PHY»).
     def device_section(radio, b, h, c):
         return (
             f"config wifi-device '{radio}'\n"
