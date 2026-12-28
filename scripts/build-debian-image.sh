@@ -132,17 +132,28 @@ cat > "$ROOTFS/tmp/pc-router-customize.sh" <<'CUSTOMIZE_EOF'
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
+echo "customize-phase: apt main (KDE/сервисы)"
 apt-get install -y --no-install-recommends \
     kde-plasma-desktop sddm chromium network-manager hostapd dnsmasq nftables \
     docker.io curl ca-certificates samba wireguard-tools python3 iw jq util-linux \
-    firmware-iwlwifi firmware-realtek firmware-atheros firmware-mediatek \
+    firmware-iwlwifi \
+    openssh-server sudo locales
+echo "customize-phase: apt firmware+microcode (универсальные)"
+# Отдельная транзакция: сбой одного postinst/пакета из универсального набора
+# не должен ронять всю сборку образа (базовый набор выше уже встал).
+if ! apt-get install -y --no-install-recommends \
+    firmware-realtek firmware-atheros firmware-mediatek \
     firmware-brcm80211 firmware-libertas firmware-zd1211 firmware-carl9170 \
     firmware-ipw2x00 firmware-misc-nonfree firmware-linux-nonfree \
     firmware-amd-graphics firmware-intel-graphics firmware-intel-misc \
-    intel-microcode amd64-microcode \
-    openssh-server sudo locales
+    intel-microcode amd64-microcode; then
+    echo "ВНИМАНИЕ: универсальные прошивки/микрокоды не встали полностью — пробую починить зависимости" >&2
+    apt-get install -f -y || true
+fi
+echo "customize-phase: initramfs"
 # Микрокод подхватывается early-initramfs только после пересборки initrd
 update-initramfs -u -k all >/dev/null 2>&1 || true
+echo "customize-phase: tailscale"
 # Tailscale ставим В ОБРАЗ (бинарник+юнит): первая загрузка не должна
 # зависеть от сети ради установки. Ошибка загрузки — не фатальна для образа:
 # установщик профиля повторит установку сам, если появится сеть.
