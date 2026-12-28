@@ -217,6 +217,9 @@ for phase in "firmware+microcode" "tailscale"; do
         ok "customize phase OK: $phase"
     elif grep -q "customize-phase: $phase FAILED" "$LOGDIR/customize.log" 2>/dev/null; then
         printf '::warning title=DEBIANIMG::customize phase FAILED: %s (см. customize.log)\n' "$phase"
+        grep -aE 'E:|dpkg: error|Unable|broken packages|Conflicts|Depends:|not installable|404|license|License' "$LOGDIR/customize.log" 2>/dev/null \
+            | tail -20 | while IFS= read -r _line || [ -n "$_line" ]; do
+                  printf '::error title=DEBIANIMG-%s::%s\n' "$phase" "${_line}"; done || true
     else
         printf '::warning title=DEBIANIMG::customize phase marker missing: %s\n' "$phase"
     fi
