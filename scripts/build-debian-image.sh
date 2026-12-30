@@ -20,13 +20,13 @@
 # Запуск на GitHub-раннере — .github/workflows/build-debian-image.yml.
 # Локально: sudo bash scripts/build-debian-image.sh [--dry-run]
 #   --debian-release trixie   (по умолчанию)
-#   --size 16G                (размер дискового образа)
+#   --size 12G                (размер дискового образа; влезает в флешку 16 ГБ)
 #   --out out --workdir build/debian-image
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEBIAN_RELEASE="${DEBIAN_RELEASE:-trixie}"
-DISK_SIZE="${DISK_SIZE:-16G}"
+DISK_SIZE="${DISK_SIZE:-12G}"
 OUT_DIR="out"
 WORK_DIR="build/debian-image"
 DRY_RUN=0
