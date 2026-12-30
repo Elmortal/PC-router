@@ -1443,6 +1443,9 @@ class TestDebianImage(unittest.TestCase):
         self.assertIn("sgdisk", build)  # разбивка GPT (sfdisk-скрипт падал на CI)
         self.assertNotIn("--to-bytes", build)  # такой опции у numfmt нет (падало на CI)
         self.assertIn('numfmt --from=iec "$DISK_SIZE"', build)
+        # 12G по умолчанию: образ обязан влезать в обычную флешку «16 ГБ»
+        # (16G-образ не влезал: 16 ГиБ > ~14,9 ГиБ фактической ёмкости).
+        self.assertIn('DISK_SIZE="${DISK_SIZE:-12G}"', build)
         # Универсальность: все популярные прошивки, микрокоды, Tailscale в образе
         for fw in ("firmware-realtek", "firmware-atheros", "firmware-mediatek",
                    "firmware-brcm80211", "firmware-linux-nonfree",
